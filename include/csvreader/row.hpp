@@ -20,8 +20,8 @@
 namespace CSVReader {
 
     /**
-     * @brief Compile-time fixed string for use in template-based column lookups.
-     * Enables compile-time string comparisons for column names.
+     * @brief Compile-time fixed string for use in template-based column
+     * lookups. Enables compile-time string comparisons for column names.
      * @tparam N Length of the string (excluding null terminator).
      */
     template <std::size_t N>
@@ -194,7 +194,8 @@ namespace CSVReader {
          * @brief Attempt to get a typed field without throwing.
          * @tparam T Type to parse
          * @param index Field index
-         * @return std::optional<T> Value if successfully parsed, otherwise std::nullopt
+         * @return std::optional<T> Value if successfully parsed, otherwise
+         * std::nullopt
          */
         template <CSVParsable T>
         std::optional<T> try_get(const std::size_t index) const noexcept {
@@ -228,8 +229,9 @@ namespace CSVReader {
         }
 
     private:
-        field_span_t fields{};                                      ///< Span of field views
-        const std::vector<std::string>* headers_ptr = nullptr;      ///< Optional headers
+        field_span_t fields{};  ///< Span of field views
+        const std::vector<std::string>* headers_ptr =
+            nullptr;  ///< Optional headers
     };
 
     using RowPredicate = std::function<bool(const RowView&)>;
@@ -246,7 +248,6 @@ namespace CSVReader {
             : has_index(true), index(index_) {}
 
         explicit ColumnSelector(fixed_string<1> /*dummy*/) = delete;
-
 
         /**
          * @brief Resolve column index from RowView.
@@ -297,9 +298,9 @@ namespace CSVReader {
         }
 
     private:
-        std::string name;           ///< Column name if selected by name
-        bool has_index = false;     ///< True if column was selected by index
-        std::size_t index = 0;      ///< Column index
+        std::string name;        ///< Column name if selected by name
+        bool has_index = false;  ///< True if column was selected by index
+        std::size_t index = 0;   ///< Column index
 
         template <CSVParsable ValueT, typename Comp>
             requires Comparator<ValueT, Comp>

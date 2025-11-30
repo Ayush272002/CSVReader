@@ -335,10 +335,12 @@ TEST(RowViewTest, CompileTimeColumnSelector) {
     CSVReader::CSVRow& r = *raw;
     CSVReader::RowView rv(r.raw_fields(), &parser.headers());
 
-    auto pred = CSVReader::col_ct<CSVReader::fixed_string<5>("price")>().cmp_gt(12000000);
+    auto pred = CSVReader::col_ct<CSVReader::fixed_string<5>("price")>().cmp_gt(
+        12000000);
     EXPECT_TRUE(pred(rv));
 
-    auto pred2 = CSVReader::col_ct<CSVReader::fixed_string<8>("bedrooms")>().cmp_eq(4);
+    auto pred2 =
+        CSVReader::col_ct<CSVReader::fixed_string<8>("bedrooms")>().cmp_eq(4);
     EXPECT_TRUE(pred2(rv));
 }
 
@@ -501,10 +503,12 @@ TEST(RowViewTest, StringComparisons) {
     CSVReader::CSVRow& r = *raw;
     CSVReader::RowView rv(r.raw_fields(), &parser.headers());
 
-    auto eq = CSVReader::col("furnishingstatus").cmp_eq(std::string("furnished"));
+    auto eq =
+        CSVReader::col("furnishingstatus").cmp_eq(std::string("furnished"));
     EXPECT_TRUE(eq(rv));
 
-    auto ne = CSVReader::col("furnishingstatus").cmp_ne(std::string("unfurnished"));
+    auto ne =
+        CSVReader::col("furnishingstatus").cmp_ne(std::string("unfurnished"));
     EXPECT_TRUE(ne(rv));
 
     auto mainroad_yes = CSVReader::col("mainroad").cmp_eq(std::string("yes"));
@@ -543,12 +547,14 @@ TEST(RowViewTest, CompileTimeNameLookupAllTypes) {
     ASSERT_TRUE(price.has_value());
     EXPECT_EQ(*price, 13300000);
 
-    auto area_d = rv.get_by_name_ct<double, CSVReader::fixed_string<4>("area")>();
+    auto area_d =
+        rv.get_by_name_ct<double, CSVReader::fixed_string<4>("area")>();
     ASSERT_TRUE(area_d.has_value());
     EXPECT_DOUBLE_EQ(*area_d, 7420.0);
 
-    auto furnish = rv.get_by_name_ct<std::string,
-                                     CSVReader::fixed_string<16>("furnishingstatus")>();
+    auto furnish =
+        rv.get_by_name_ct<std::string,
+                          CSVReader::fixed_string<16>("furnishingstatus")>();
     ASSERT_TRUE(furnish.has_value());
     EXPECT_EQ(*furnish, "furnished");
 }

@@ -25,7 +25,8 @@ namespace CSVReader {
      *
      * @tparam T Type to parse (must satisfy CSVParsable concept).
      * @param field Field string to parse.
-     * @return std::expected<T, std::string> Parsed value or error message on failure.
+     * @return std::expected<T, std::string> Parsed value or error message on
+     * failure.
      */
     template <CSVParsable T>
     std::expected<T, std::string> parse_field(std::string_view field) {
@@ -156,7 +157,8 @@ namespace CSVReader {
         /**
          * @brief Parse a row into a tuple of types.
          * @tparam Ts Types of columns to parse.
-         * @return std::expected<std::tuple<Ts...>, std::string> Parsed row or error.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed row or
+         * error.
          */
         template <CSVParsable... Ts>
         std::expected<std::tuple<Ts...>, std::string> parse_row() {
@@ -232,7 +234,8 @@ namespace CSVReader {
          * @tparam Is Indices for tuple expansion.
          * @param fields Span of string fields.
          * @param _ Index sequence.
-         * @return std::expected<std::tuple<Ts...>, std::string> Parsed tuple or error.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed tuple or
+         * error.
          */
         template <CSVParsable... Ts, std::size_t... Is>
         std::expected<std::tuple<Ts...>, std::string> parse_tuple(
