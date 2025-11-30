@@ -1,0 +1,4 @@
+id,score,name
+1,88.0,Alice
+2,BAD_FLOAT,Bob
+3,92.0,Charlie
