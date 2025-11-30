@@ -2,14 +2,14 @@
 #include <charconv>
 #include <concepts>
 #include <expected>
+#include <format>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
-#include <format>
 #include <tuple>
 #include <utility>
-#include <stdexcept>
+#include <vector>
 
 namespace CSVReader {
     /**
@@ -25,7 +25,7 @@ namespace CSVReader {
      *
      * @tparam T Type to parse (must satisfy CSVParsable concept).
      * @param field Field string to parse.
-     * @return std::expected<T, std::string> Parsed value or error message.
+     * @return std::expected<T, std::string> Parsed value or error message on failure.
      */
     template <CSVParsable T>
     std::expected<T, std::string> parse_field(std::string_view field) {
@@ -66,6 +66,7 @@ namespace CSVReader {
          * @brief Access a field by index as string_view.
          * @param index Field index.
          * @return std::string_view Field value.
+         * @throws std::out_of_range If index >= number of fields.
          */
         std::string_view operator[](const std::size_t index) const {
             return fields.at(index);
@@ -73,9 +74,9 @@ namespace CSVReader {
 
         /**
          * @brief Convert a field to a specific type.
-         * @tparam T Type to convert to.
-         * @param index Field index.
-         * @return std::expected<T, std::string> Parsed value or error.
+         * @tparam T Type to convert the field to (must satisfy CSVParsable).
+         * @param index Index of the field.
+         * @return std::expected<T, std::string> Parsed value or error message.
          */
         template <CSVParsable T>
         std::expected<T, std::string> as(const std::size_t index) const {
@@ -93,6 +94,15 @@ namespace CSVReader {
          */
         [[nodiscard]] std::size_t size() const noexcept {
             return fields.size();
+        }
+
+        /**
+         * @brief Access all fields as string_views.
+         * @return const std::vector<std::string_view>& Vector of fields.
+         */
+        [[nodiscard]] const std::vector<std::string_view>& raw_fields()
+            const noexcept {
+            return fields;
         }
 
     private:
@@ -132,10 +142,21 @@ namespace CSVReader {
         }
 
         /**
+         * @brief Read the next row from the CSV file.
+         * @return std::optional<CSVRow> CSVRow on success, std::nullopt at EOF.
+         */
+        std::optional<CSVRow> read_row() {
+            std::string line;
+            if (!std::getline(file, line)) return std::nullopt;
+
+            auto fields = split_line(line);
+            return CSVRow(std::move(fields));
+        }
+
+        /**
          * @brief Parse a row into a tuple of types.
          * @tparam Ts Types of columns to parse.
-         * @return std::expected<std::tuple<Ts...>, std::string> Parsed row or
-         * error.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed row or error.
          */
         template <CSVParsable... Ts>
         std::expected<std::tuple<Ts...>, std::string> parse_row() {
@@ -198,6 +219,7 @@ namespace CSVReader {
 
         /**
          * @brief Read the header row into headers_.
+         * Only called if Header = true.
          */
         void read_header() {
             std::string line;
@@ -210,8 +232,7 @@ namespace CSVReader {
          * @tparam Is Indices for tuple expansion.
          * @param fields Span of string fields.
          * @param _ Index sequence.
-         * @return std::expected<std::tuple<Ts...>, std::string> Parsed tuple or
-         * error.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed tuple or error.
          */
         template <CSVParsable... Ts, std::size_t... Is>
         std::expected<std::tuple<Ts...>, std::string> parse_tuple(
