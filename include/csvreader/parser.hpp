@@ -1,10 +1,15 @@
 #pragma once
 #include <charconv>
 #include <concepts>
+#include <expected>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <format>
+#include <tuple>
+#include <utility>
+#include <stdexcept>
 
 namespace CSVReader {
     /**
@@ -20,31 +25,23 @@ namespace CSVReader {
      *
      * @tparam T Type to parse (must satisfy CSVParsable concept).
      * @param field Field string to parse.
-     * @return T Parsed value.
-     * @throws std::runtime_error if parsing fails or type is unsupported.
+     * @return std::expected<T, std::string> Parsed value or error message.
      */
     template <CSVParsable T>
-    T parse_field(std::string_view field) {
+    std::expected<T, std::string> parse_field(std::string_view field) {
         if constexpr (std::same_as<T, std::string>) {
             return std::string(field);
-        } else if constexpr (std::integral<T>) {
+        } else if constexpr (std::integral<T> || std::floating_point<T>) {
             T value{};
             auto [ptr, ec] = std::from_chars(
                 field.data(), field.data() + field.size(), value);
             if (ec != std::errc())
-                throw std::runtime_error("CSV parse error: " +
-                                         std::string(field));
+                return std::unexpected(
+                    std::format("CSV parse error: {}", field));
             return value;
-        } else if constexpr (std::floating_point<T>) {
-            try {
-                return static_cast<T>(std::stod(std::string(field)));
-            } catch (...) {
-                throw std::runtime_error("CSV parse error (float): " +
-                                         std::string(field));
-            }
         }
 
-        throw std::runtime_error("Unsupported type for CSV parsing");
+        std::unreachable();
     }
 
     /**
@@ -71,17 +68,22 @@ namespace CSVReader {
          * @return std::string_view Field value.
          */
         std::string_view operator[](const std::size_t index) const {
-            return fields[index];
+            return fields.at(index);
         }
 
         /**
          * @brief Convert a field to a specific type.
          * @tparam T Type to convert to.
          * @param index Field index.
-         * @return T Parsed value.
+         * @return std::expected<T, std::string> Parsed value or error.
          */
         template <CSVParsable T>
-        T as(const std::size_t index) const {
+        std::expected<T, std::string> as(const std::size_t index) const {
+            if (index >= fields.size()) {
+                return std::unexpected(
+                    std::format("Field index {} out of range", index));
+            }
+
             return parse_field<T>(fields[index]);
         }
 
@@ -89,7 +91,9 @@ namespace CSVReader {
          * @brief Get number of fields in this row.
          * @return std::size_t Number of fields.
          */
-        [[nodiscard]] std::size_t size() const { return fields.size(); }
+        [[nodiscard]] std::size_t size() const noexcept {
+            return fields.size();
+        }
 
     private:
         std::vector<std::string_view> fields;  ///< Views into storage.
@@ -123,26 +127,28 @@ namespace CSVReader {
          * Only valid if Header=true.
          * @return const std::vector<std::string>& Vector of header strings.
          */
-        const std::vector<std::string>& headers() const { return headers_; }
+        [[nodiscard]] const std::vector<std::string>& headers() const {
+            return headers_;
+        }
 
         /**
          * @brief Parse a row into a tuple of types.
          * @tparam Ts Types of columns to parse.
-         * @return std::tuple<Ts...> Parsed row values.
-         * @throws std::runtime_error if parsing fails or column count
-         * mismatches.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed row or
+         * error.
          */
         template <CSVParsable... Ts>
-        std::tuple<Ts...> parse_row() {
+        std::expected<std::tuple<Ts...>, std::string> parse_row() {
             std::string line;
             if (!std::getline(file, line))
-                throw std::runtime_error("End of CSV file");
+                return std::unexpected("End of CSV file");
 
             auto fields = split_line(line);
 
             if (fields.size() != sizeof...(Ts))
-                throw std::runtime_error(
-                    "CSV row does not match template types");
+                return std::unexpected(
+                    std::format("CSV row has {} fields but expected {}",
+                                fields.size(), sizeof...(Ts)));
 
             return parse_tuple<Ts...>(
                 fields, std::make_index_sequence<sizeof...(Ts)>{});
@@ -202,14 +208,35 @@ namespace CSVReader {
          * @brief Parse a vector of strings into a tuple of types.
          * @tparam Ts Types of tuple elements.
          * @tparam Is Indices for tuple expansion.
-         * @param fields Vector of string fields.
+         * @param fields Span of string fields.
          * @param _ Index sequence.
-         * @return std::tuple<Ts...> Parsed tuple.
+         * @return std::expected<std::tuple<Ts...>, std::string> Parsed tuple or
+         * error.
          */
         template <CSVParsable... Ts, std::size_t... Is>
-        std::tuple<Ts...> parse_tuple(const std::vector<std::string>& fields,
-                                      std::index_sequence<Is...>) {
-            return std::tuple<Ts...>{parse_field<Ts>(fields[Is])...};
+        std::expected<std::tuple<Ts...>, std::string> parse_tuple(
+            const std::vector<std::string>& fields,
+            std::index_sequence<Is...>) {
+            // Parse each field and check for errors
+            std::tuple<std::expected<Ts, std::string>...> results{
+                parse_field<Ts>(fields[Is])...};
+
+            bool has_error = false;
+            std::string error_msg;
+
+            auto check_error = [&]<std::size_t I>() {
+                if (!std::get<I>(results).has_value() && !has_error) {
+                    has_error = true;
+                    error_msg = std::format("Error parsing field {}: {}", I,
+                                            std::get<I>(results).error());
+                }
+            };
+
+            (check_error.template operator()<Is>(), ...);
+
+            if (has_error) return std::unexpected(error_msg);
+
+            return std::tuple<Ts...>{std::move(*std::get<Is>(results))...};
         }
     };
 }  // namespace CSVReader
