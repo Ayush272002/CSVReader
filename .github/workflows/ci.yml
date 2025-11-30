@@ -21,14 +21,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake python3-pip
 
+      - name: Install CMake 4.2.0
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '4.2.0'
+
+      - name: Verify CMake version
+        run: cmake --version
+
       - name: Install Conan
         run: |
           pip3 install --upgrade conan
 
       - name: Configure Conan
         run: |
-          conan profile new default --detect || true
-          conan profile update settings.compiler.libcxx=libstdc++11 default
+          conan profile detect
+          sed -i 's/compiler.cppstd=gnu17/compiler.cppstd=23/' ~/.conan2/profiles/default
+          conan profile show
 
       - name: Make build script executable
         run: chmod +x ./build.sh
