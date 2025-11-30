@@ -1,0 +1,5 @@
+id,active,score,name
+1,true,88.5,Alice
+2,false,,Bob
+3,true,92.0,
+4,,45.3,David
