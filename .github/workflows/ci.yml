@@ -29,12 +29,15 @@ jobs:
       - name: Verify CMake version
         run: cmake --version
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
       - name: Install Conan
-        run: |
-          pip3 install --upgrade conan
+        run: uv sync --no-dev
 
       - name: Configure Conan
         run: |
+          source .venv/bin/activate
           conan profile detect
           sed -i 's/compiler.cppstd=gnu17/compiler.cppstd=23/' ~/.conan2/profiles/default
           conan profile show
