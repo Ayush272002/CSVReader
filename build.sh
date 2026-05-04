@@ -3,7 +3,11 @@
 set -e
 set -o pipefail
 
+source "$(dirname "$0")/.venv/bin/activate"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+uv sync
 BUILD_DIR="$ROOT_DIR/build"
 BUILD_TYPE="Debug"
 
