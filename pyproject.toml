@@ -1,0 +1,9 @@
+[project]
+name = "csvreader"
+version = "0.1.0"
+description = "A pandas-equivalent CSV parsing library in C++ with typed row access, predicate filtering, and DataFrame support"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "conan>=2.28.1",
+]
