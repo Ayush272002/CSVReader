@@ -5,6 +5,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "csvreader/parser.hpp"
@@ -579,4 +581,346 @@ TEST(RowViewTest, ErrorMessageValidation) {
     auto no_headers = rv_no_headers.get_by_name<int>("price");
     EXPECT_FALSE(no_headers.has_value());
     EXPECT_NE(no_headers.error().find("No headers"), std::string::npos);
+}
+
+using CSVReader::col;
+using CSVReader::col_ct;
+using CSVReader::col_idx;
+using CSVReader::CSVRow;
+using CSVReader::RowPredicate;
+using CSVReader::RowView;
+using Strings = std::vector<std::string>;
+
+static CSVRow make_row(Strings fields) { return CSVRow(std::move(fields)); }
+
+static RowView view_of(const CSVRow& row, const Strings* headers = nullptr) {
+    return RowView(std::span<const std::string_view>(row.raw_fields().data(),
+                                                     row.raw_fields().size()),
+                   headers);
+}
+
+TEST(CSVRowCopyTest, CopySurvivesOriginal) {
+    std::optional<CSVRow> original = make_row({"hello", "world"});
+    const CSVRow copy = *original;
+    original.reset();
+    EXPECT_EQ(copy[0], "hello");
+    EXPECT_EQ(copy[1], "world");
+}
+
+TEST(CSVRowCopyTest, CopyViewsPointIntoOwnStorage) {
+    const CSVRow a = make_row({"x"});
+    const CSVRow b = a;
+    EXPECT_NE(a[0].data(), b[0].data());
+}
+
+TEST(CSVRowCopyTest, CopyAssignmentSurvivesOriginal) {
+    CSVRow target = make_row({"old", "values", "here"});
+    {
+        const CSVRow source = make_row({"new"});
+        target = source;
+    }
+    ASSERT_EQ(target.size(), 1u);
+    EXPECT_EQ(target[0], "new");
+}
+
+TEST(CSVRowCopyTest, SelfAssignment) {
+    CSVRow r = make_row({"a", "b"});
+    const CSVRow& alias = r;
+    r = alias;
+    EXPECT_EQ(r[0], "a");
+    EXPECT_EQ(r[1], "b");
+}
+
+TEST(CSVRowCopyTest, MoveKeepsShortStringViewsValid) {
+    CSVRow a = make_row({"s", "short", std::string(100, 'L')});
+    const CSVRow b = std::move(a);
+    EXPECT_EQ(b[0], "s");
+    EXPECT_EQ(b[1], "short");
+    EXPECT_EQ(b[2], std::string(100, 'L'));
+}
+
+TEST(CSVRowCopyTest, MoveAssignment) {
+    CSVRow target = make_row({"old"});
+    target = make_row({"a", "bb"});
+    ASSERT_EQ(target.size(), 2u);
+    EXPECT_EQ(target[1], "bb");
+}
+
+TEST(CSVRowCopyTest, CopiesInsideVectorSurviveReallocation) {
+    std::vector<CSVRow> rows;
+    for (int i = 0; i < 100; ++i) rows.push_back(make_row({std::to_string(i)}));
+    const auto copy = rows;
+    rows.clear();
+    EXPECT_EQ(copy[0][0], "0");
+    EXPECT_EQ(copy[99][0], "99");
+}
+
+TEST(CSVRowCopyTest, IsNothrowMovable) {
+    static_assert(std::is_nothrow_move_constructible_v<CSVRow>);
+    static_assert(std::is_nothrow_move_assignable_v<CSVRow>);
+}
+
+TEST(CSVRowCopyTest, CopyOfEmptyRow) {
+    const CSVRow a;
+    const CSVRow b = a;
+    EXPECT_EQ(b.size(), 0u);
+}
+
+TEST(CSVRowAccessTest, OutOfRangeThrows) {
+    const CSVRow r = make_row({"a"});
+    EXPECT_THROW((void)r[1], std::out_of_range);
+    EXPECT_THROW((void)CSVRow{}[0], std::out_of_range);
+}
+
+TEST(CSVRowAccessTest, AsOutOfRangeIsError) {
+    const CSVRow r = make_row({"1"});
+    EXPECT_FALSE(r.as<int>(1).has_value());
+    EXPECT_EQ(r.as<int>(0), 1);
+}
+
+TEST(CSVRowAccessTest, AsIsStrict) {
+    const CSVRow r = make_row({"88.0", "12abc", ""});
+    EXPECT_FALSE(r.as<int>(0).has_value());
+    EXPECT_FALSE(r.as<int>(1).has_value());
+    EXPECT_FALSE(r.as<int>(2).has_value());
+    EXPECT_EQ(r.as<double>(0), 88.0);
+}
+
+TEST(RowViewShortRowTest, NameLookupPastRowEndIsError) {
+    const Strings headers{"a", "b", "c"};
+    const CSVRow r = make_row({"1", "2"});
+    const auto rv = view_of(r, &headers);
+    const auto v = rv.get_by_name<int>("c");
+    ASSERT_FALSE(v.has_value());
+    EXPECT_NE(v.error().find("missing"), std::string::npos);
+    EXPECT_EQ(rv.get_by_name<int>("b"), 2);
+}
+
+TEST(RowViewShortRowTest, CompileTimeNameLookupPastRowEndIsError) {
+    const Strings headers{"a", "b", "c"};
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE((rv.get_by_name_ct<int, "c">().has_value()));
+    EXPECT_EQ((rv.get_by_name_ct<int, "a">()), 1);
+}
+
+TEST(RowViewShortRowTest, PredicateOnMissingFieldIsFalse) {
+    const Strings headers{"a", "b", "c"};
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(col("c").cmp_eq(1)(rv));
+    EXPECT_FALSE(col_ct<"c">().cmp_eq(1)(rv));
+    EXPECT_FALSE(col_idx(5).cmp_eq(1)(rv));
+}
+
+TEST(RowViewShortRowTest, EmptyRowWithHeaders) {
+    const Strings headers{"a"};
+    const CSVRow r;
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(rv.get_by_name<int>("a").has_value());
+    EXPECT_FALSE(rv.get<int>(0).has_value());
+}
+
+TEST(RowViewLongRowTest, FieldsBeyondHeadersReachableByIndex) {
+    const Strings headers{"a"};
+    const CSVRow r = make_row({"1", "2", "3"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_EQ(rv.get<int>(2), 3);
+    EXPECT_EQ(rv.size(), 3u);
+}
+
+TEST(RowViewHeaderTest, DuplicateHeaderNamesUseFirst) {
+    const Strings headers{"x", "y", "x"};
+    const CSVRow r = make_row({"1", "2", "3"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_EQ(rv.index_of_name("x"), std::optional<std::size_t>{0});
+    EXPECT_EQ(rv.get_by_name<int>("x"), 1);
+}
+
+TEST(RowViewHeaderTest, LookupIsCaseSensitive) {
+    const Strings headers{"Price"};
+    const CSVRow r = make_row({"5"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(rv.get_by_name<int>("price").has_value());
+    EXPECT_EQ(rv.get_by_name<int>("Price"), 5);
+}
+
+TEST(RowViewHeaderTest, LookupDoesNotTrim) {
+    const Strings headers{" a "};
+    const CSVRow r = make_row({"5"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(rv.index_of_name("a").has_value());
+    EXPECT_EQ(rv.index_of_name(" a "), std::optional<std::size_t>{0});
+}
+
+TEST(RowViewHeaderTest, EmptyHeaderName) {
+    const Strings headers{"", "b"};
+    const CSVRow r = make_row({"7", "8"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_EQ(rv.get_by_name<int>(""), 7);
+}
+
+TEST(RowViewHeaderTest, NoHeadersMeansNoNameLookup) {
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r);
+    EXPECT_FALSE(rv.get_by_name<int>("a").has_value());
+    EXPECT_FALSE((rv.get_by_name_ct<int, "a">().has_value()));
+    EXPECT_FALSE(rv.index_of_name("a").has_value());
+    EXPECT_FALSE(col("a").cmp_eq(1)(rv));
+    EXPECT_TRUE(col_idx(0).cmp_eq(1)(rv));
+}
+
+TEST(RowViewDefaultTest, DefaultConstructed) {
+    const RowView rv;
+    EXPECT_EQ(rv.size(), 0u);
+    EXPECT_EQ(rv.get_headers_ptr(), nullptr);
+    EXPECT_FALSE(rv.get<int>(0).has_value());
+    EXPECT_FALSE((rv.get<0, int>().has_value()));
+    EXPECT_FALSE(rv.try_get<int>(0).has_value());
+}
+
+TEST(RowViewParseTest, StrictNumericParsing) {
+    const CSVRow r = make_row({"88.0", " 5", "7"});
+    const auto rv = view_of(r);
+    EXPECT_FALSE(rv.get<int>(0).has_value());
+    EXPECT_FALSE(rv.get<int>(1).has_value());
+    EXPECT_EQ(rv.try_get<int>(2), std::optional{7});
+    EXPECT_FALSE(rv.try_get<int>(0).has_value());
+}
+
+TEST(RowViewParseTest, EmptyFieldAsStringIsEmpty) {
+    const CSVRow r = make_row({""});
+    const auto rv = view_of(r);
+    EXPECT_EQ(rv.get<std::string>(0), "");
+    EXPECT_FALSE(rv.get<int>(0).has_value());
+}
+
+TEST(RowViewParseTest, CompileTimeIndexOutOfRange) {
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r);
+    const auto v = rv.get<3, int>();
+    ASSERT_FALSE(v.has_value());
+    EXPECT_NE(v.error().find("out of range"), std::string::npos);
+}
+
+TEST(PredicateTest, UnparseableFieldComparesFalse) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"abc"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(col("n").cmp_eq(1)(rv));
+    EXPECT_FALSE(col("n").cmp_ne(1)(rv));
+    EXPECT_FALSE(col("n").cmp_lt(1)(rv));
+    EXPECT_FALSE(col("n").cmp_ge(1)(rv));
+}
+
+TEST(PredicateTest, NegationOfUnparseableIsTrue) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({""});
+    const auto rv = view_of(r, &headers);
+    EXPECT_TRUE((!col("n").cmp_eq(1))(rv));
+}
+
+TEST(PredicateTest, StringComparisonsAreExact) {
+    const Strings headers{"name"};
+    const CSVRow r = make_row({"Alice "});
+    const auto rv = view_of(r, &headers);
+    EXPECT_FALSE(col("name").cmp_eq(std::string("Alice"))(rv));
+    EXPECT_TRUE(col("name").cmp_eq(std::string("Alice "))(rv));
+}
+
+TEST(PredicateTest, BoundaryComparisons) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"5"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_TRUE(col("n").cmp_le(5)(rv));
+    EXPECT_TRUE(col("n").cmp_ge(5)(rv));
+    EXPECT_FALSE(col("n").cmp_lt(5)(rv));
+    EXPECT_FALSE(col("n").cmp_gt(5)(rv));
+}
+
+TEST(PredicateTest, DoubleColumnComparedAsDouble) {
+    const Strings headers{"x"};
+    const CSVRow r = make_row({"2.5"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_TRUE(col("x").cmp_gt(2.0)(rv));
+    EXPECT_FALSE(col("x").cmp_gt(2)(rv));
+}
+
+TEST(PredicateTest, ReusableAcrossRowsAndCopies) {
+    const Strings headers{"n"};
+    const RowPredicate p = col("n").cmp_gt(10);
+    const RowPredicate copy = p;
+    const CSVRow big = make_row({"20"});
+    const CSVRow small = make_row({"3"});
+    EXPECT_TRUE(p(view_of(big, &headers)));
+    EXPECT_FALSE(p(view_of(small, &headers)));
+    EXPECT_TRUE(copy(view_of(big, &headers)));
+}
+
+TEST(PredicateTest, SelectorOutlivesTemporaryName) {
+    RowPredicate p;
+    {
+        std::string name = "n";
+        p = col(name).cmp_eq(1);
+        name = "changed";
+    }
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"1"});
+    EXPECT_TRUE(p(view_of(r, &headers)));
+}
+
+TEST(PredicateTest, CombinatorsShortCircuit) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r, &headers);
+    int calls = 0;
+    const RowPredicate counting = [&calls](const RowView&) {
+        ++calls;
+        return true;
+    };
+    EXPECT_FALSE((col("n").cmp_eq(2) && counting)(rv));
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE((col("n").cmp_eq(1) || counting)(rv));
+    EXPECT_EQ(calls, 0);
+}
+
+TEST(PredicateTest, DoubleNegation) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"1"});
+    const auto rv = view_of(r, &headers);
+    const RowPredicate p = col("n").cmp_eq(1);
+    EXPECT_EQ((!!p)(rv), p(rv));
+}
+
+TEST(PredicateTest, DeeplyNestedCombination) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"7"});
+    const auto rv = view_of(r, &headers);
+    RowPredicate p = col("n").cmp_eq(0);
+    for (int i = 1; i < 200; ++i) p = std::move(p) || col("n").cmp_eq(i);
+    EXPECT_TRUE(p(rv));
+}
+
+TEST(FixedStringTest, StringLiteralTemplateArguments) {
+    const Strings headers{"price", "area"};
+    const CSVRow r = make_row({"100", "2.5"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_EQ((rv.get_by_name_ct<int, "price">()), 100);
+    EXPECT_EQ((rv.get_by_name_ct<double, "area">()), 2.5);
+    EXPECT_TRUE(col_ct<"price">().cmp_eq(100)(rv));
+}
+
+TEST(FixedStringTest, ExplicitSizeStillWorks) {
+    const Strings headers{"price"};
+    const CSVRow r = make_row({"100"});
+    const auto rv = view_of(r, &headers);
+    EXPECT_EQ((rv.get_by_name_ct<int, CSVReader::fixed_string<5>("price")>()),
+              100);
+}
+
+TEST(FixedStringTest, DeducesLengthWithoutTerminator) {
+    constexpr CSVReader::fixed_string s("abc");
+    static_assert(
+        std::is_same_v<decltype(s), const CSVReader::fixed_string<3>>);
+    static_assert(static_cast<std::string_view>(s) == "abc");
 }

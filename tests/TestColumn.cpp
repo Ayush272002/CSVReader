@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -410,4 +412,218 @@ TEST(ColumnCopyTest, MoveKeepsContents) {
     EXPECT_EQ(b.name(), "x");
     EXPECT_EQ(b.size(), 2u);
     EXPECT_EQ(b[1], std::optional{"two"s});
+}
+
+TEST(ColumnConstructTest, FromEmptyVectors) {
+    const IntCol a("x", std::vector<std::int64_t>{});
+    const IntCol b("x", std::vector<std::optional<std::int64_t>>{});
+    EXPECT_TRUE(a.empty());
+    EXPECT_TRUE(b.empty());
+    EXPECT_EQ(b.null_count(), 0u);
+}
+
+TEST(ColumnConstructTest, NamesArePreservedVerbatim) {
+    EXPECT_EQ(IntCol("total price").name(), "total price");
+    EXPECT_EQ(IntCol("pr\xC3\xAD"
+                     "ce")
+                  .name(),
+              "pr\xC3\xAD"
+              "ce");
+    EXPECT_EQ(IntCol("").name(), "");
+}
+
+TEST(ColumnPushTest, PushOntoConstructedColumn) {
+    IntCol c("x", std::vector<std::int64_t>{1, 2});
+    c.push_null();
+    c.push_back(4);
+    EXPECT_EQ(c.size(), 4u);
+    EXPECT_EQ(c.null_count(), 1u);
+    EXPECT_EQ(c[3], std::optional<std::int64_t>{4});
+    EXPECT_EQ(c.sum(), 7);
+}
+
+TEST(ColumnPushTest, LargeColumnKeepsCountsAndStats) {
+    IntCol c("x");
+    std::int64_t expected_sum = 0;
+    std::size_t expected_nulls = 0;
+    for (std::int64_t i = 0; i < 10'000; ++i) {
+        if (i % 3 == 0) {
+            c.push_null();
+            ++expected_nulls;
+        } else {
+            c.push_back(i);
+            expected_sum += i;
+        }
+    }
+    EXPECT_EQ(c.size(), 10'000u);
+    EXPECT_EQ(c.null_count(), expected_nulls);
+    EXPECT_EQ(c.count() + c.null_count(), c.size());
+    EXPECT_EQ(c.sum(), expected_sum);
+    EXPECT_DOUBLE_EQ(*c.mean(), static_cast<double>(expected_sum) /
+                                    static_cast<double>(c.count()));
+    EXPECT_EQ(c.min(), std::optional<std::int64_t>{1});
+    EXPECT_EQ(c.max(), std::optional<std::int64_t>{9'998});
+    EXPECT_EQ(c.unique().size(), c.count());
+}
+
+TEST(ColumnPushTest, CountPlusNullsAlwaysEqualsSize) {
+    StrCol c("x");
+    for (int i = 0; i < 50; ++i) {
+        if (i % 4 == 1)
+            c.push_null();
+        else
+            c.push_back(std::to_string(i));
+        EXPECT_EQ(c.count() + c.null_count(), c.size());
+    }
+}
+
+TEST(ColumnAccessTest, MaxIndexIsOutOfRange) {
+    const IntCol c("x", std::vector<std::int64_t>{1});
+    EXPECT_FALSE(c[std::numeric_limits<std::size_t>::max()].has_value());
+    EXPECT_TRUE(c.is_null(std::numeric_limits<std::size_t>::max()));
+}
+
+TEST(ColumnAccessTest, EmptyColumnAccess) {
+    const DblCol c("x");
+    EXPECT_FALSE(c[0].has_value());
+    EXPECT_TRUE(c.is_null(0));
+}
+
+TEST(ColumnAccessTest, LongAndUnicodeStringsPreserved) {
+    const std::string long_str(1000, 'z');
+    const std::string unicode = "h\xC3\xA9llo \xE4\xB8\x96\xE7\x95\x8C";
+    const StrCol c("x", std::vector{long_str, unicode});
+    EXPECT_EQ(c[0], std::optional{long_str});
+    EXPECT_EQ(c[1], std::optional{unicode});
+}
+
+TEST(ColumnAccessTest, ExplicitNanIsAValueNotANull) {
+    DblCol c("x");
+    c.push_back(std::numeric_limits<double>::quiet_NaN());
+    EXPECT_FALSE(c.is_null(0));
+    EXPECT_EQ(c.count(), 1u);
+    ASSERT_TRUE(c[0].has_value());
+    EXPECT_TRUE(std::isnan(*c[0]));
+    ASSERT_TRUE(c.mean().has_value());
+    EXPECT_TRUE(std::isnan(*c.mean()));
+}
+
+TEST(ColumnDataTest, SpanReflectsPushesWhenFetchedAgain) {
+    IntCol c("x", std::vector<std::int64_t>{1});
+    c.push_back(2);
+    c.push_null();
+    const auto d = c.data();
+    ASSERT_EQ(d.size(), 3u);
+    EXPECT_EQ(d[1], 2);
+    EXPECT_EQ(d[2], 0);
+}
+
+TEST(ColumnDataTest, StringNullSlotIsEmptyString) {
+    const StrCol c("x", std::vector<std::optional<std::string>>{std::nullopt});
+    EXPECT_EQ(c.data()[0], "");
+}
+
+TEST(ColumnSumTest, CancellingValues) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    const IntCol c("x", std::vector<std::int64_t>{hi, -hi});
+    EXPECT_EQ(c.sum(), 0);
+    EXPECT_EQ(c.mean(), std::optional{0.0});
+}
+
+TEST(ColumnMeanTest, InfinityPropagates) {
+    const DblCol c("x",
+                   std::vector{1.0, std::numeric_limits<double>::infinity()});
+    EXPECT_EQ(c.mean(), std::optional{std::numeric_limits<double>::infinity()});
+    EXPECT_EQ(c.max(), std::optional{std::numeric_limits<double>::infinity()});
+}
+
+TEST(ColumnStdTest, TwoValues) {
+    const DblCol c("x", std::vector{1.0, 3.0});
+    EXPECT_DOUBLE_EQ(*c.std(), std::sqrt(2.0));
+}
+
+TEST(ColumnMinMaxTest, EmptyStringIsSmallest) {
+    const StrCol c("x", std::vector{"b"s, ""s, "a"s});
+    EXPECT_EQ(c.min(), std::optional{""s});
+}
+
+TEST(ColumnMinMaxTest, SingleValue) {
+    const DblCol c("x", std::vector<std::optional<double>>{std::nullopt, 2.5});
+    EXPECT_EQ(c.min(), std::optional{2.5});
+    EXPECT_EQ(c.max(), std::optional{2.5});
+}
+
+TEST(ColumnMinMaxTest, AllBoolsFalse) {
+    const BoolCol c("x", std::vector{false, false});
+    EXPECT_EQ(c.max(), std::optional{false});
+}
+
+TEST(ColumnUniqueTest, Doubles) {
+    const DblCol c("x", std::vector{1.5, 2.5, 1.5, 0.5});
+    EXPECT_EQ(c.unique(), (std::vector{1.5, 2.5, 0.5}));
+}
+
+TEST(ColumnUniqueTest, NegativeAndPositiveZeroAreOneValue) {
+    const DblCol c("x", std::vector{-0.0, 0.0});
+    EXPECT_EQ(c.unique().size(), 1u);
+}
+
+TEST(ColumnUniqueTest, AllSame) {
+    const StrCol c("x", std::vector(5, "same"s));
+    EXPECT_EQ(c.unique(), (std::vector{"same"s}));
+}
+
+TEST(ColumnUniqueTest, CaseSensitiveStrings) {
+    const StrCol c("x", std::vector{"a"s, "A"s, "a"s});
+    EXPECT_EQ(c.unique(), (std::vector{"a"s, "A"s}));
+}
+
+TEST(ColumnValueCountsTest, Bools) {
+    const BoolCol c(
+        "x", std::vector<std::optional<bool>>{false, true, true, std::nullopt});
+    const std::vector<std::pair<bool, std::size_t>> expected{{true, 2},
+                                                             {false, 1}};
+    EXPECT_EQ(c.value_counts(), expected);
+}
+
+TEST(ColumnValueCountsTest, SingleValueRepeated) {
+    const IntCol c("x", std::vector<std::int64_t>(7, 3));
+    const std::vector<std::pair<std::int64_t, std::size_t>> expected{{3, 7}};
+    EXPECT_EQ(c.value_counts(), expected);
+}
+
+TEST(ColumnValueCountsTest, StringCountsSumToNonNullCount) {
+    const StrCol c("x", std::vector<std::optional<std::string>>{
+                            "a"s, std::nullopt, "b"s, "a"s, ""s, std::nullopt});
+    std::size_t total = 0;
+    for (const auto& [v, n] : c.value_counts()) total += n;
+    EXPECT_EQ(total, c.count());
+    EXPECT_EQ(c.value_counts().front(),
+              (std::pair<std::string, std::size_t>{"a", 2}));
+}
+
+TEST(ColumnValuesTest, CanBeIteratedTwice) {
+    const IntCol c(
+        "x", std::vector<std::optional<std::int64_t>>{1, std::nullopt, 2});
+    std::vector<std::int64_t> first;
+    std::vector<std::int64_t> second;
+    for (const auto x : c.values()) first.push_back(x);
+    for (const auto x : c.values()) second.push_back(x);
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(std::ranges::distance(c.values()), 2);
+}
+
+TEST(ColumnValuesTest, AllNullYieldsNothing) {
+    const DblCol c("x", std::vector<std::optional<double>>(4, std::nullopt));
+    EXPECT_TRUE(std::ranges::empty(c.values()));
+}
+
+TEST(ColumnCopyTest, CopyAssignmentIsIndependent) {
+    const StrCol a("a", std::vector{"x"s});
+    StrCol b("b");
+    b = a;
+    b.push_back("y");
+    EXPECT_EQ(b.name(), "a");
+    EXPECT_EQ(a.size(), 1u);
+    EXPECT_EQ(b.size(), 2u);
 }
