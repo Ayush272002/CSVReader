@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -250,11 +252,9 @@ TEST(UtilsPromoteTest, UsableAtCompileTime) {
     static_assert(promote(DType::Int64, DType::Double) == DType::Double);
 }
 
-namespace {
-    DType infer(std::initializer_list<std::string_view> cells) {
-        const std::vector<std::string_view> v(cells);
-        return infer_type(v);
-    }
+static DType infer(std::initializer_list<std::string_view> cells) {
+    const std::vector<std::string_view> v(cells);
+    return infer_type(v);
 }
 
 TEST(UtilsInferTypeTest, Uniform) {
@@ -307,4 +307,184 @@ TEST(UtilsInferTypeTest, EmptyCellIsStringWithoutEmptyToken) {
 TEST(UtilsInferTypeTest, HousingPriceColumn) {
     EXPECT_EQ(infer({"13300000", "12250000", "12250000", "12215000"}),
               DType::Int64);
+}
+
+TEST(UtilsTrimTest, OnlyAsciiWhitespaceIsTrimmed) {
+    EXPECT_EQ(trim("\xC2\xA0x\xC2\xA0"), "\xC2\xA0x\xC2\xA0");
+    EXPECT_EQ(trim("_x_"), "_x_");
+}
+
+TEST(UtilsTrimTest, SingleCharacter) {
+    EXPECT_EQ(trim("x"), "x");
+    EXPECT_EQ(trim(" "), "");
+}
+
+TEST(UtilsNullTest, DefaultTokenList) {
+    EXPECT_EQ(CSVReader::default_null_tokens.size(), 7u);
+    EXPECT_EQ(CSVReader::default_null_tokens[0], "");
+}
+
+TEST(UtilsNullTest, UsableAtCompileTime) {
+    static_assert(is_null_token("NA"));
+    static_assert(is_null_token("  "));
+    static_assert(!is_null_token("x"));
+}
+
+TEST(UtilsNullTest, InnerWhitespaceIsNotIgnored) {
+    EXPECT_FALSE(is_null_token("N / A"));
+    EXPECT_FALSE(is_null_token("n ull"));
+}
+
+TEST(UtilsNullTest, TokensAreMatchedExactlyNotTrimmed) {
+    constexpr std::array tokens{" NA "sv};
+    EXPECT_FALSE(is_null_token("NA", tokens));
+    EXPECT_FALSE(is_null_token(" NA ", tokens));
+}
+
+TEST(UtilsNullTest, PrefixOfTokenIsNotNull) {
+    EXPECT_FALSE(is_null_token("N"));
+    EXPECT_FALSE(is_null_token("nul"));
+    EXPECT_FALSE(is_null_token("NAN"));
+}
+
+TEST(UtilsParseBoolTest, UsableAtCompileTime) {
+    static_assert(parse_bool("true") == std::optional{true});
+    static_assert(parse_bool(" FALSE ") == std::optional{false});
+    static_assert(!parse_bool("1").has_value());
+}
+
+TEST(UtilsParseBoolTest, InnerWhitespaceRejected) {
+    EXPECT_FALSE(parse_bool("tr ue").has_value());
+}
+
+TEST(UtilsParseIntTest, SignedZero) {
+    EXPECT_EQ(parse_int64("-0"), std::optional<std::int64_t>{0});
+    EXPECT_EQ(parse_int64("+0"), std::optional<std::int64_t>{0});
+}
+
+TEST(UtilsParseIntTest, ManyLeadingZeros) {
+    EXPECT_EQ(parse_int64("000000000000000000000000001"),
+              std::optional<std::int64_t>{1});
+}
+
+TEST(UtilsParseIntTest, SignSeparatedFromDigitsRejected) {
+    EXPECT_FALSE(parse_int64("- 5").has_value());
+    EXPECT_FALSE(parse_int64("+ 5").has_value());
+    EXPECT_FALSE(parse_int64("5-").has_value());
+}
+
+TEST(UtilsParseIntTest, GroupingAndNonAsciiDigitsRejected) {
+    EXPECT_FALSE(parse_int64("1_000").has_value());
+    EXPECT_FALSE(parse_int64("1'000").has_value());
+    EXPECT_FALSE(parse_int64("\xEF\xBC\x91").has_value());
+}
+
+TEST(UtilsParseIntTest, TrimsAllAsciiWhitespace) {
+    EXPECT_EQ(parse_int64("\t-42\r\n"), std::optional<std::int64_t>{-42});
+}
+
+TEST(UtilsParseDoubleTest, NegativeZero) {
+    const auto v = parse_double("-0.0");
+    ASSERT_TRUE(v.has_value());
+    EXPECT_EQ(*v, 0.0);
+    EXPECT_TRUE(std::signbit(*v));
+}
+
+TEST(UtilsParseDoubleTest, UppercaseExponentAndSignedFraction) {
+    EXPECT_EQ(parse_double("1E5"), std::optional{1e5});
+    EXPECT_EQ(parse_double("+.5"), std::optional{0.5});
+}
+
+TEST(UtilsParseDoubleTest, LargestFiniteDouble) {
+    EXPECT_EQ(parse_double("1.7976931348623157e308"),
+              std::optional{std::numeric_limits<double>::max()});
+}
+
+TEST(UtilsParseDoubleTest, MoreRejects) {
+    for (const auto s : {"0x1p3"sv, "- 1.5"sv, ".e1"sv, "1e+"sv, "nan(1)"sv,
+                         "+inf"sv, "1.5 2"sv, "1..5"sv, "++1.5"sv}) {
+        EXPECT_FALSE(parse_double(s).has_value()) << "'" << s << "'";
+    }
+}
+
+TEST(UtilsDetectTypeTest, IgnoresSurroundingWhitespace) {
+    EXPECT_EQ(detect_type(" 42 "), DType::Int64);
+    EXPECT_EQ(detect_type("\ttrue "), DType::Bool);
+    EXPECT_EQ(detect_type(" 1.5\r"), DType::Double);
+}
+
+TEST(UtilsDetectTypeTest, SignedValues) {
+    EXPECT_EQ(detect_type("-0"), DType::Int64);
+    EXPECT_EQ(detect_type("+1.5"), DType::Double);
+}
+
+TEST(UtilsDetectTypeTest, OutOfRangeDoubleIsString) {
+    EXPECT_EQ(detect_type("1e400"), DType::String);
+}
+
+TEST(UtilsDetectTypeTest, NeverReturnsNull) {
+    for (const auto s : {""sv, " "sv, "NA"sv, "null"sv}) {
+        EXPECT_NE(detect_type(s), DType::Null) << "'" << s << "'";
+    }
+}
+
+TEST(UtilsPromoteTest, Associative) {
+    const std::array all{DType::Null, DType::Bool, DType::Int64, DType::Double,
+                         DType::String};
+    for (const auto a : all) {
+        for (const auto b : all) {
+            for (const auto c : all) {
+                EXPECT_EQ(promote(promote(a, b), c), promote(a, promote(b, c)));
+            }
+        }
+    }
+}
+
+TEST(UtilsPromoteTest, StringAbsorbsEverything) {
+    for (const auto t : {DType::Null, DType::Bool, DType::Int64, DType::Double,
+                         DType::String}) {
+        EXPECT_EQ(promote(DType::String, t), DType::String);
+    }
+}
+
+TEST(UtilsInferTypeTest, OrderDoesNotMatter) {
+    const std::vector<std::vector<std::string_view>> cases{
+        {"1", "2.5", "NA"},
+        {"1", "true", ""},
+        {"1", "x", "2.5"},
+        {"true", "false", "null"},
+    };
+    for (auto cells : cases) {
+        std::ranges::sort(cells);
+        const auto expected = infer_type(cells);
+        do {
+            EXPECT_EQ(infer_type(cells), expected);
+        } while (std::ranges::next_permutation(cells).found);
+    }
+}
+
+TEST(UtilsInferTypeTest, WhitespaceAroundValues) {
+    EXPECT_EQ(infer({" 1 ", "2 ", "\t3"}), DType::Int64);
+}
+
+TEST(UtilsInferTypeTest, ZeroAndOneColumnIsInt) {
+    EXPECT_EQ(infer({"0", "1", "1", "0"}), DType::Int64);
+}
+
+TEST(UtilsInferTypeTest, BoolsWithNulls) {
+    EXPECT_EQ(infer({"true", "NA", "false"}), DType::Bool);
+}
+
+TEST(UtilsInferTypeTest, IntOverflowWidensColumnToDouble) {
+    EXPECT_EQ(infer({"1", "9223372036854775808"}), DType::Double);
+}
+
+TEST(UtilsInferTypeTest, OutOfRangeDoubleMakesString) {
+    EXPECT_EQ(infer({"1.5", "1e400"}), DType::String);
+}
+
+TEST(UtilsInferTypeTest, LateStringStillWins) {
+    std::vector<std::string_view> cells(1000, "1");
+    cells.push_back("oops");
+    EXPECT_EQ(infer_type(cells), DType::String);
 }

@@ -1,17 +1,19 @@
 #pragma once
 
 #include <algorithm>
-#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "stats.hpp"
 
 namespace CSVReader {
 
@@ -90,50 +92,44 @@ namespace CSVReader {
             return data_;
         }
 
+        [[nodiscard]] auto values() const {
+            return std::views::iota(std::size_t{0}, size()) |
+                   std::views::filter(
+                       [this](const std::size_t i) { return valid_[i] != 0; }) |
+                   std::views::transform(
+                       [this](const std::size_t i) -> decltype(auto) {
+                           if constexpr (std::same_as<T, bool>)
+                               return data_[i] != 0;
+                           else
+                               return (data_[i]);
+                       });
+        }
+
+        /// @throws std::overflow_error if an int64 sum overflows.
         [[nodiscard]] T sum() const
             requires NumericColumnType<T>
         {
-            T total{};
-            for (std::size_t i = 0; i < size(); ++i)
-                if (valid_[i]) total += data_[i];
-            return total;
+            return stats::sum(values());
         }
 
         [[nodiscard]] std::optional<double> mean() const
             requires NumericColumnType<T>
         {
-            if (count() == 0) return std::nullopt;
-            return static_cast<double>(sum()) / static_cast<double>(count());
+            return stats::mean(values());
         }
 
         [[nodiscard]] std::optional<double> std() const
             requires NumericColumnType<T>
         {
-            if (count() < 2) return std::nullopt;
-            const double m = *mean();
-            double acc = 0.0;
-            for (std::size_t i = 0; i < size(); ++i) {
-                if (!valid_[i]) continue;
-                const double d = static_cast<double>(data_[i]) - m;
-                acc += d * d;
-            }
-            return std::sqrt(acc / static_cast<double>(count() - 1));
+            return stats::std_dev(values());
         }
 
         [[nodiscard]] std::optional<T> min() const {
-            std::optional<T> best;
-            for (std::size_t i = 0; i < size(); ++i)
-                if (valid_[i] && (!best || T(data_[i]) < *best))
-                    best = T(data_[i]);
-            return best;
+            return stats::min(values());
         }
 
         [[nodiscard]] std::optional<T> max() const {
-            std::optional<T> best;
-            for (std::size_t i = 0; i < size(); ++i)
-                if (valid_[i] && (!best || *best < T(data_[i])))
-                    best = T(data_[i]);
-            return best;
+            return stats::max(values());
         }
 
         [[nodiscard]] std::vector<T> unique() const {
