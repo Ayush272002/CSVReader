@@ -1,10 +1,14 @@
 #pragma once
+#include <array>
 #include <charconv>
 #include <concepts>
+#include <cstddef>
 #include <expected>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -34,9 +38,9 @@ namespace CSVReader {
             return std::string(field);
         } else if constexpr (std::integral<T> || std::floating_point<T>) {
             T value{};
-            auto [ptr, ec] = std::from_chars(
-                field.data(), field.data() + field.size(), value);
-            if (ec != std::errc())
+            const auto* end = field.data() + field.size();
+            auto [ptr, ec] = std::from_chars(field.data(), end, value);
+            if (ec != std::errc() || ptr != end)
                 return std::unexpected(
                     std::format("CSV parse error: {}", field));
             return value;
@@ -59,9 +63,33 @@ namespace CSVReader {
          */
         explicit CSVRow(std::vector<std::string>&& storage_)
             : storage(std::move(storage_)) {
-            fields.reserve(storage.size());
-            for (auto& s : storage) fields.emplace_back(s);
+            rebuild_fields();
         }
+
+        /**
+         * @brief Copy a row. The views are rebuilt so they point into this
+         * row's own storage, not the source's.
+         */
+        CSVRow(const CSVRow& other) : storage(other.storage) {
+            rebuild_fields();
+        }
+
+        CSVRow& operator=(const CSVRow& other) {
+            if (this != &other) {
+                storage = other.storage;
+                rebuild_fields();
+            }
+            return *this;
+        }
+
+        /**
+         * @brief Moving a vector keeps its strings in place, so the views
+         * stay valid.
+         */
+        CSVRow(CSVRow&&) noexcept = default;
+        CSVRow& operator=(CSVRow&&) noexcept = default;
+
+        ~CSVRow() = default;
 
         /**
          * @brief Access a field by index as string_view.
@@ -107,6 +135,12 @@ namespace CSVReader {
         }
 
     private:
+        void rebuild_fields() {
+            fields.clear();
+            fields.reserve(storage.size());
+            for (const auto& str : storage) fields.emplace_back(str);
+        }
+
         std::vector<std::string_view> fields;  ///< Views into storage.
         std::vector<std::string> storage;      ///< Actual string storage.
     };
@@ -123,13 +157,16 @@ namespace CSVReader {
     public:
         /**
          * @brief Construct a CSVParser.
-         * Opens the file and optionally reads the header.
+         * Opens the file in binary mode, skips a UTF-8 byte order mark and
+         * optionally reads the header.
          * @param fileName Path to the CSV file.
          * @throws std::runtime_error if the file cannot be opened.
          */
-        explicit CSVParser(std::string_view fileName) : file(fileName.data()) {
+        explicit CSVParser(std::string_view fileName)
+            : file(std::string(fileName), std::ios::binary) {
             if (!file.is_open())
                 throw std::runtime_error("Cannot open CSV file");
+            skip_bom();
             if constexpr (Header) read_header();
         }
 
@@ -144,13 +181,13 @@ namespace CSVReader {
 
         /**
          * @brief Read the next row from the CSV file.
+         * Rows end at \n, \r\n or \r outside quotes; blank lines are
+         * skipped.
          * @return std::optional<CSVRow> CSVRow on success, std::nullopt at EOF.
          */
         std::optional<CSVRow> read_row() {
-            std::string line;
-            if (!std::getline(file, line)) return std::nullopt;
-
-            auto fields = split_line(line);
+            std::vector<std::string> fields;
+            if (!read_record(fields)) return std::nullopt;
             return CSVRow(std::move(fields));
         }
 
@@ -162,11 +199,8 @@ namespace CSVReader {
          */
         template <CSVParsable... Ts>
         std::expected<std::tuple<Ts...>, std::string> parse_row() {
-            std::string line;
-            if (!std::getline(file, line))
-                return std::unexpected("End of CSV file");
-
-            auto fields = split_line(line);
+            std::vector<std::string> fields;
+            if (!read_record(fields)) return std::unexpected("End of CSV file");
 
             if (fields.size() != sizeof...(Ts))
                 return std::unexpected(
@@ -178,55 +212,136 @@ namespace CSVReader {
         }
 
         /**
-         * @brief Split a CSV line into fields.
-         * Handles quoted fields and escaped quotes.
+         * @brief Split a single CSV line into fields.
+         * Handles quoted fields and escaped quotes. Line break characters
+         * have no special meaning here: the whole input is one record.
          * @param line CSV line to split.
          * @return std::vector<std::string> Fields.
          */
         static std::vector<std::string> split_line(
             const std::string_view line) {
+            StringSource src{line};
             std::vector<std::string> result;
+            if (parse_record(src, result, false) == RecordStatus::Eof)
+                result.emplace_back();
+            return result;
+        }
+
+    private:
+        std::ifstream file;                 ///< Input file stream
+        std::vector<std::string> headers_;  ///< Column names
+
+        using traits = std::char_traits<char>;
+
+        enum class RecordStatus { Eof, Blank, Record };
+
+        /// @brief Character source reading straight from the file buffer.
+        struct StreamSource {
+            std::streambuf* buf;
+            traits::int_type get() { return buf->sbumpc(); }
+            traits::int_type peek() { return buf->sgetc(); }
+        };
+
+        /// @brief Character source over an in-memory string.
+        struct StringSource {
+            std::string_view text;
+            std::size_t pos = 0;
+            traits::int_type get() {
+                return pos < text.size() ? traits::to_int_type(text[pos++])
+                                         : traits::eof();
+            }
+            traits::int_type peek() const {
+                return pos < text.size() ? traits::to_int_type(text[pos])
+                                         : traits::eof();
+            }
+        };
+
+        /**
+         * @brief Parse one record from a character source.
+         * Outside quotes, the delimiter ends a field and (when
+         * stop_at_newline) \n, \r\n or \r ends the record. Inside quotes
+         * every character is kept, and "" is an escaped quote.
+         * @return Eof if the source was already exhausted, Blank for a line
+         * with no characters, Record otherwise.
+         */
+        template <typename Source>
+        static RecordStatus parse_record(Source& src,
+                                         std::vector<std::string>& out,
+                                         const bool stop_at_newline) {
+            out.clear();
             std::string field;
             bool in_quotes = false;
+            bool has_content = false;
 
-            for (size_t i = 0; i < line.size(); ++i) {
-                char c = line[i];
+            for (auto ch = src.get(); !traits::eq_int_type(ch, traits::eof());
+                 ch = src.get()) {
+                const char c = traits::to_char_type(ch);
+
+                if (!in_quotes && stop_at_newline && (c == '\n' || c == '\r')) {
+                    if (c == '\r' && traits::eq_int_type(
+                                         src.peek(), traits::to_int_type('\n')))
+                        src.get();
+                    if (!has_content) return RecordStatus::Blank;
+                    out.push_back(std::move(field));
+                    return RecordStatus::Record;
+                }
+
+                has_content = true;
 
                 if (c == '"') {
-                    if (in_quotes) {
-                        if (i + 1 < line.size() && line[i + 1] == '"') {
-                            field.push_back('"');
-                            i++;
-                        } else {
-                            in_quotes = false;
-                        }
+                    if (in_quotes &&
+                        traits::eq_int_type(src.peek(),
+                                            traits::to_int_type('"'))) {
+                        src.get();
+                        field.push_back('"');
                     } else {
-                        in_quotes = true;
+                        in_quotes = !in_quotes;
                     }
                 } else if (c == Delim && !in_quotes) {
-                    result.push_back(field);
+                    out.push_back(std::move(field));
                     field.clear();
                 } else {
                     field.push_back(c);
                 }
             }
 
-            result.push_back(field);
-            return result;
+            if (!has_content) return RecordStatus::Eof;
+            out.push_back(std::move(field));
+            return RecordStatus::Record;
         }
 
-    private:
-        std::ifstream file;                 ///< Input file stream
-        std::vector<std::string> headers_;  ///< Input file stream
+        /**
+         * @brief Read the next non-blank record from the file.
+         * @return false at end of file.
+         */
+        bool read_record(std::vector<std::string>& out) {
+            StreamSource src{file.rdbuf()};
+            for (;;) {
+                switch (parse_record(src, out, true)) {
+                    case RecordStatus::Record:
+                        return true;
+                    case RecordStatus::Eof:
+                        return false;
+                    case RecordStatus::Blank:
+                        break;
+                }
+            }
+        }
+
+        /// @brief Skip a UTF-8 byte order mark at the start of the file.
+        void skip_bom() {
+            constexpr std::array<char, 3> bom{'\xEF', '\xBB', '\xBF'};
+            std::array<char, 3> head{};
+            auto* buf = file.rdbuf();
+            if (buf->sgetn(head.data(), 3) != 3 || head != bom)
+                buf->pubseekpos(0, std::ios::in);
+        }
 
         /**
          * @brief Read the header row into headers_.
          * Only called if Header = true.
          */
-        void read_header() {
-            std::string line;
-            if (std::getline(file, line)) headers_ = split_line(line);
-        }
+        void read_header() { read_record(headers_); }
 
         /**
          * @brief Parse a vector of strings into a tuple of types.

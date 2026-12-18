@@ -6,7 +6,6 @@
 #include <expected>
 #include <format>
 #include <functional>
-#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -30,9 +29,12 @@ namespace CSVReader {
 
         /**
          * @brief Construct a fixed_string from a string literal.
+         * Implicit on purpose, so a string literal can be a template
+         * argument: col_ct<"price">().
          * @param s Null-terminated string literal of length N+1
          */
-        explicit consteval fixed_string(const char (&s)[N + 1]) {
+        consteval fixed_string(  // NOLINT(google-explicit-constructor)
+            const char (&s)[N + 1]) {
             for (std::size_t i = 0; i < N + 1; ++i) data[i] = s[i];
         }
 
@@ -43,6 +45,9 @@ namespace CSVReader {
             return {data, N};
         }
     };
+
+    template <std::size_t N>
+    fixed_string(const char (&)[N]) -> fixed_string<N - 1>;
 
     template <fixed_string S>
     inline constexpr auto fixed_name_v = S;
@@ -104,10 +109,6 @@ namespace CSVReader {
          */
         template <std::size_t Index, CSVParsable T>
         std::expected<T, std::string> get() const {
-            if constexpr (Index >= std::numeric_limits<std::size_t>::max()) {
-                // impossible
-            }
-
             if (Index >= fields.size())
                 return std::unexpected(
                     std::format("Field index {} out of range (row size={})",
@@ -152,16 +153,16 @@ namespace CSVReader {
             if (!headers_ptr)
                 return std::unexpected("No headers available for name lookup");
 
-            const auto& hdrs = *headers_ptr;
-            const auto it = std::ranges::find(hdrs, name);
-
-            if (it == hdrs.end()) {
+            const auto idx = index_of_name(name);
+            if (!idx)
                 return std::unexpected(
                     std::format("Column '{}' not found", std::string(name)));
-            }
+            if (*idx >= fields.size())
+                return std::unexpected(std::format(
+                    "Column '{}' is missing in this row (row size={})",
+                    std::string(name), fields.size()));
 
-            const auto idx = std::distance(hdrs.begin(), it);
-            return parse_field<T>(fields[idx]);
+            return parse_field<T>(fields[*idx]);
         }
 
         /**
@@ -177,17 +178,16 @@ namespace CSVReader {
                     "No headers available for compile-time name lookup");
 
             constexpr auto name_sv = static_cast<std::string_view>(Name);
-            const auto& hdrs = *headers_ptr;
-
-            const auto it = std::ranges::find(hdrs, name_sv);
-
-            if (it == hdrs.end()) {
+            const auto idx = index_of_name(name_sv);
+            if (!idx)
                 return std::unexpected(
                     std::format("Column '{}' not found", std::string(name_sv)));
-            }
+            if (*idx >= fields.size())
+                return std::unexpected(std::format(
+                    "Column '{}' is missing in this row (row size={})",
+                    std::string(name_sv), fields.size()));
 
-            const auto idx = std::distance(hdrs.begin(), it);
-            return parse_field<T>(fields[idx]);
+            return parse_field<T>(fields[*idx]);
         }
 
         /**
@@ -198,7 +198,7 @@ namespace CSVReader {
          * std::nullopt
          */
         template <CSVParsable T>
-        std::optional<T> try_get(const std::size_t index) const noexcept {
+        std::optional<T> try_get(const std::size_t index) const {
             auto result = get<T>(index);
             return result ? std::optional{*result} : std::nullopt;
         }
