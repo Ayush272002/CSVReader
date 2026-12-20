@@ -159,6 +159,33 @@ namespace CSVReader::stats {
         return std::midpoint(lower, upper);
     }
 
+    /**
+     * @brief The q-th quantile (0 <= q <= 1) of the non-null values, with
+     * linear interpolation between the two nearest values (the pandas and
+     * numpy default). quantile(r, 0.5) equals median(r).
+     * @throws std::invalid_argument if q is outside [0, 1] or NaN.
+     */
+    template <NumericRange R>
+    [[nodiscard]] std::optional<double> quantile(R&& r, const double q) {
+        if (!(q >= 0.0 && q <= 1.0))
+            throw std::invalid_argument("stats::quantile: q must be in [0, 1]");
+        std::vector<double> v;
+        detail::for_each_value(
+            r, [&v](const auto& x) { v.push_back(static_cast<double>(x)); });
+        if (v.empty()) return std::nullopt;
+
+        const double h = static_cast<double>(v.size() - 1) * q;
+        const auto lo = static_cast<std::size_t>(h);
+        const double frac = h - static_cast<double>(lo);
+        std::ranges::nth_element(v,
+                                 v.begin() + static_cast<std::ptrdiff_t>(lo));
+        const double below = v[lo];
+        if (frac == 0.0 || lo + 1 >= v.size()) return below;
+        const double above = *std::ranges::min_element(
+            v.begin() + static_cast<std::ptrdiff_t>(lo) + 1, v.end());
+        return std::lerp(below, above, frac);
+    }
+
     template <NumericRange R>
     [[nodiscard]] std::optional<double> variance(R&& r,
                                                  const std::size_t ddof = 1) {
@@ -222,6 +249,12 @@ namespace CSVReader::stats {
         requires NumericRange<decltype(std::declval<const C&>().values())>
     [[nodiscard]] std::optional<double> median(const C& c) {
         return median(c.values());
+    }
+
+    template <HasValues C>
+        requires NumericRange<decltype(std::declval<const C&>().values())>
+    [[nodiscard]] std::optional<double> quantile(const C& c, const double q) {
+        return quantile(c.values(), q);
     }
 
     template <HasValues C>
