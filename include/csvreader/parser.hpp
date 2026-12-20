@@ -28,12 +28,16 @@ namespace CSVReader {
      * @brief Parse a single CSV field into a type T.
      *
      * @tparam T Type to parse (must satisfy CSVParsable concept).
-     * @param field Field string to parse.
+     * @param field Field string to parse. A default-constructed string_view
+     * (null data pointer) stands for a null value and never parses; "" is an
+     * ordinary empty field.
      * @return std::expected<T, std::string> Parsed value or error message on
      * failure.
      */
     template <CSVParsable T>
     std::expected<T, std::string> parse_field(std::string_view field) {
+        if (field.data() == nullptr)
+            return std::unexpected(std::string("CSV parse error: null field"));
         if constexpr (std::same_as<T, std::string>) {
             return std::string(field);
         } else if constexpr (std::integral<T> || std::floating_point<T>) {

@@ -633,3 +633,111 @@ TEST(StatsOverflowTest, ColumnSumThrowsAndMeanDoesNot) {
     EXPECT_TRUE(c.mean().has_value());
     EXPECT_TRUE(c.std().has_value());
 }
+
+TEST(StatsQuantileTest, LinearInterpolation) {
+    const std::vector v{1.0, 2.0, 3.0, 4.0};
+    EXPECT_EQ(stats::quantile(v, 0.25), OptD{1.75});
+    EXPECT_EQ(stats::quantile(v, 0.5), OptD{2.5});
+    EXPECT_EQ(stats::quantile(v, 0.75), OptD{3.25});
+    EXPECT_DOUBLE_EQ(*stats::quantile(std::vector{1.0, 2.0}, 0.1), 1.1);
+    EXPECT_DOUBLE_EQ(*stats::quantile(std::vector{7, 1, 3, 5, 9}, 0.9), 8.2);
+}
+
+TEST(StatsQuantileTest, EndpointsAreMinAndMax) {
+    const std::vector<std::int64_t> v{5, -3, 9, 0};
+    EXPECT_EQ(stats::quantile(v, 0.0), OptD{-3.0});
+    EXPECT_EQ(stats::quantile(v, 1.0), OptD{9.0});
+}
+
+TEST(StatsQuantileTest, SingleValue) {
+    for (const double q : {0.0, 0.3, 0.5, 1.0})
+        EXPECT_EQ(stats::quantile(std::vector{10.0}, q), OptD{10.0}) << q;
+}
+
+TEST(StatsQuantileTest, SkipsNulls) {
+    const std::vector<OptD> v{std::nullopt, 4.0, 1.0, std::nullopt, 3.0, 2.0};
+    EXPECT_EQ(stats::quantile(v, 0.25), OptD{1.75});
+}
+
+TEST(StatsQuantileTest, EmptyAndAllNullAreNullopt) {
+    EXPECT_EQ(stats::quantile(std::vector<double>{}, 0.5), std::nullopt);
+    EXPECT_EQ(stats::quantile(std::vector<OptI>{std::nullopt}, 0.5),
+              std::nullopt);
+}
+
+TEST(StatsQuantileTest, InvalidQThrows) {
+    const std::vector v{1.0, 2.0};
+    EXPECT_THROW((void)stats::quantile(v, -0.01), std::invalid_argument);
+    EXPECT_THROW((void)stats::quantile(v, 1.01), std::invalid_argument);
+    EXPECT_THROW(
+        (void)stats::quantile(v, std::numeric_limits<double>::quiet_NaN()),
+        std::invalid_argument);
+}
+
+TEST(StatsQuantileTest, InvalidQThrowsEvenWhenEmpty) {
+    EXPECT_THROW((void)stats::quantile(std::vector<double>{}, 2.0),
+                 std::invalid_argument);
+}
+
+TEST(StatsQuantileTest, DoesNotModifyInput) {
+    const std::vector v{3.0, 1.0, 2.0};
+    const auto copy = v;
+    (void)stats::quantile(v, 0.3);
+    EXPECT_EQ(v, copy);
+}
+
+TEST(StatsQuantileTest, HalfEqualsMedian) {
+    std::mt19937 gen(31);
+    std::uniform_real_distribution<double> dist(-50.0, 50.0);
+    for (const std::size_t n : {1u, 2u, 7u, 64u, 501u}) {
+        std::vector<double> v(n);
+        for (auto& x : v) x = dist(gen);
+        EXPECT_DOUBLE_EQ(*stats::quantile(v, 0.5), *stats::median(v))
+            << "n=" << n;
+    }
+}
+
+TEST(StatsQuantileTest, MatchesSortReferenceOnRandomData) {
+    std::mt19937 gen(8);
+    std::uniform_int_distribution<int> dist(-1000, 1000);
+    for (const std::size_t n : {1u, 2u, 5u, 100u, 999u}) {
+        std::vector<int> v(n);
+        for (auto& x : v) x = dist(gen);
+        auto sorted = v;
+        std::ranges::sort(sorted);
+        for (const double q : {0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0}) {
+            const double h = static_cast<double>(n - 1) * q;
+            const auto lo = static_cast<std::size_t>(h);
+            const double expected =
+                lo + 1 < n ? sorted[lo] + (h - static_cast<double>(lo)) *
+                                              (sorted[lo + 1] - sorted[lo])
+                           : sorted[lo];
+            EXPECT_NEAR(*stats::quantile(v, q), expected, 1e-9)
+                << "n=" << n << " q=" << q;
+        }
+    }
+}
+
+TEST(StatsQuantileTest, HugeDoublesStayFinite) {
+    constexpr auto max = std::numeric_limits<double>::max();
+    const std::vector v{-max, max};
+    EXPECT_EQ(stats::quantile(v, 0.5), OptD{0.0});
+    EXPECT_TRUE(std::isfinite(*stats::quantile(v, 0.25)));
+}
+
+TEST(StatsQuantileTest, ColumnOverloadSkipsNulls) {
+    const IntCol c("x", std::vector<OptI>{10, std::nullopt, 20, 30, 40});
+    EXPECT_EQ(stats::quantile(c, 0.5), OptD{25.0});
+    EXPECT_EQ(stats::quantile(c, 1.0), OptD{40.0});
+}
+
+template <typename R>
+concept CanQuantile = requires(const R& r) { stats::quantile(r, 0.5); };
+
+TEST(StatsQuantileTest, OnlyNumeric) {
+    static_assert(CanQuantile<std::vector<double>>);
+    static_assert(CanQuantile<IntCol>);
+    static_assert(!CanQuantile<std::vector<std::string>>);
+    static_assert(!CanQuantile<StrCol>);
+    static_assert(!CanQuantile<BoolCol>);
+}

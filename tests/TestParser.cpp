@@ -11,11 +11,8 @@
 #include <tuple>
 #include <vector>
 
+#include "TestHelpers.hpp"
 #include "csvreader/parser.hpp"
-
-static std::string dataFile(const std::string_view f) {
-    return std::string(TEST_DATA_DIR) + "/" + f.data();
-}
 
 TEST(ParserTest, CanOpenAndReadHeader) {
     const CSVReader::CSVParser parser(dataFile("housing.csv"));
@@ -155,33 +152,6 @@ TEST(ParserTest, ParseAllHousingRows) {
 
 using CSVReader::CSVParser;
 using CSVReader::parse_field;
-
-class TempCsv {
-public:
-    explicit TempCsv(const std::string_view content) {
-        static int counter = 0;
-        const auto* info =
-            ::testing::UnitTest::GetInstance()->current_test_info();
-        path_ = std::filesystem::temp_directory_path() /
-                std::format("csvreader_{}_{}_{}.csv", info->test_suite_name(),
-                            info->name(), counter++);
-        std::ofstream out(path_, std::ios::binary);
-        out << content;
-    }
-
-    TempCsv(const TempCsv&) = delete;
-    TempCsv& operator=(const TempCsv&) = delete;
-
-    ~TempCsv() {
-        std::error_code ec;
-        std::filesystem::remove(path_, ec);
-    }
-
-    [[nodiscard]] std::string path() const { return path_.string(); }
-
-private:
-    std::filesystem::path path_;
-};
 
 static std::vector<std::string> fields_of(const CSVReader::CSVRow& row) {
     return {row.raw_fields().begin(), row.raw_fields().end()};
@@ -647,4 +617,11 @@ TEST(ParserFileTest, PathWithSpaces) {
     EXPECT_EQ(parser.headers(), (Fields{"a"}));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+TEST(ParseFieldTest, DefaultStringViewIsNullAndNeverParses) {
+    EXPECT_FALSE(parse_field<int>(std::string_view{}).has_value());
+    EXPECT_FALSE(parse_field<double>(std::string_view{}).has_value());
+    EXPECT_FALSE(parse_field<std::string>(std::string_view{}).has_value());
+    EXPECT_EQ(parse_field<std::string>(std::string_view("")), "");
 }

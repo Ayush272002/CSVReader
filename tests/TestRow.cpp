@@ -9,12 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "TestHelpers.hpp"
 #include "csvreader/parser.hpp"
 #include "csvreader/row.hpp"
-
-static std::string dataFile(const std::string_view f) {
-    return std::string(TEST_DATA_DIR) + "/" + f.data();
-}
 
 TEST(RowViewTest, TypesAccessByIndex) {
     CSVReader::CSVParser<','> parser(dataFile("housing.csv"));

@@ -7,6 +7,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -626,4 +627,70 @@ TEST(ColumnCopyTest, CopyAssignmentIsIndependent) {
     EXPECT_EQ(b.name(), "a");
     EXPECT_EQ(a.size(), 1u);
     EXPECT_EQ(b.size(), 2u);
+}
+
+TEST(ColumnSliceTest, MiddleRange) {
+    const IntCol c("x", std::vector<std::optional<std::int64_t>>{
+                            1, std::nullopt, 3, 4, std::nullopt});
+    const auto s = c.slice(1, 3);
+    EXPECT_EQ(s.name(), "x");
+    ASSERT_EQ(s.size(), 3u);
+    EXPECT_TRUE(s.is_null(0));
+    EXPECT_EQ(s[1], std::optional<std::int64_t>{3});
+    EXPECT_EQ(s.null_count(), 1u);
+}
+
+TEST(ColumnSliceTest, ClampsToSize) {
+    const IntCol c("x", std::vector<std::int64_t>{1, 2, 3});
+    EXPECT_EQ(c.slice(2, 100).size(), 1u);
+    EXPECT_EQ(c.slice(3, 1).size(), 0u);
+    EXPECT_EQ(c.slice(100, 1).size(), 0u);
+    EXPECT_EQ(c.slice(0, std::numeric_limits<std::size_t>::max()).size(), 3u);
+}
+
+TEST(ColumnSliceTest, ZeroCount) {
+    const StrCol c("x", std::vector{"a"s});
+    const auto s = c.slice(0, 0);
+    EXPECT_TRUE(s.empty());
+    EXPECT_EQ(s.name(), "x");
+}
+
+TEST(ColumnSliceTest, BoolSliceKeepsValues) {
+    const BoolCol c("x", std::vector{true, false, true});
+    const auto s = c.slice(1, 2);
+    EXPECT_EQ(s[0], std::optional{false});
+    EXPECT_EQ(s[1], std::optional{true});
+}
+
+TEST(ColumnTakeTest, PicksRowsInOrder) {
+    const StrCol c(
+        "x", std::vector<std::optional<std::string>>{"a"s, std::nullopt, "c"s});
+    const std::vector<std::size_t> rows{2, 0, 1, 2};
+    const auto t = c.take(rows);
+    ASSERT_EQ(t.size(), 4u);
+    EXPECT_EQ(t[0], std::optional{"c"s});
+    EXPECT_EQ(t[1], std::optional{"a"s});
+    EXPECT_TRUE(t.is_null(2));
+    EXPECT_EQ(t[3], std::optional{"c"s});
+    EXPECT_EQ(t.null_count(), 1u);
+}
+
+TEST(ColumnTakeTest, EmptySelection) {
+    const IntCol c("x", std::vector<std::int64_t>{1, 2});
+    const auto t = c.take(std::span<const std::size_t>{});
+    EXPECT_TRUE(t.empty());
+    EXPECT_EQ(t.name(), "x");
+}
+
+TEST(ColumnTakeTest, OutOfRangeThrows) {
+    const IntCol c("x", std::vector<std::int64_t>{1});
+    const std::vector<std::size_t> rows{0, 1};
+    EXPECT_THROW((void)c.take(rows), std::out_of_range);
+}
+
+TEST(ColumnTakeTest, OriginalUnchanged) {
+    const DblCol c("x", std::vector{1.0, 2.0});
+    const std::vector<std::size_t> rows{1};
+    (void)c.take(rows);
+    EXPECT_EQ(c.size(), 2u);
 }
