@@ -7,6 +7,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -130,6 +131,40 @@ namespace CSVReader {
 
         [[nodiscard]] std::optional<T> max() const {
             return stats::max(values());
+        }
+
+        /**
+         * @brief Rows [start, start + count), clamped to the column size.
+         */
+        [[nodiscard]] Column slice(std::size_t start, std::size_t count) const {
+            start = std::min(start, size());
+            count = std::min(count, size() - start);
+            Column out(name_);
+            const auto first = static_cast<std::ptrdiff_t>(start);
+            const auto last = static_cast<std::ptrdiff_t>(start + count);
+            out.data_.assign(data_.begin() + first, data_.begin() + last);
+            out.valid_.assign(valid_.begin() + first, valid_.begin() + last);
+            out.null_count_ = static_cast<std::size_t>(
+                std::ranges::count(out.valid_, std::uint8_t{0}));
+            return out;
+        }
+
+        /**
+         * @brief The given rows, in the given order (repeats allowed).
+         * @throws std::out_of_range if a row index is past the end.
+         */
+        [[nodiscard]] Column take(std::span<const std::size_t> rows) const {
+            Column out(name_);
+            out.data_.reserve(rows.size());
+            out.valid_.reserve(rows.size());
+            for (const auto i : rows) {
+                if (i >= size())
+                    throw std::out_of_range("Column::take: row out of range");
+                out.data_.push_back(data_[i]);
+                out.valid_.push_back(valid_[i]);
+                if (valid_[i] == 0) ++out.null_count_;
+            }
+            return out;
         }
 
         [[nodiscard]] std::vector<T> unique() const {
