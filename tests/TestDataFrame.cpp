@@ -806,8 +806,9 @@ TEST(DataFrameDescribeTest, SingleValueHasNoStd) {
     const auto& x = column_of<double>(described, "x");
     EXPECT_EQ(x[0], OptD{1.0});
     EXPECT_TRUE(x.is_null(2));
-    for (const std::size_t r : {1u, 3u, 4u, 5u, 6u, 7u})
+    for (const std::size_t r : {1u, 3u, 4u, 5u, 6u, 7u}) {
         EXPECT_EQ(x[r], OptD{7.0}) << r;
+    }
 }
 
 TEST(DataFrameDescribeTest, ZeroRowNumericFrame) {
@@ -1108,8 +1109,9 @@ TEST(DisplayTest, RowsAndColumnsCutTogether) {
 
 TEST(DisplayTest, AllTableLinesHaveEqualWidth) {
     const auto lines = lines_of(counting_frame(100, 30).to_string());
-    for (std::size_t i = 1; i < lines.size() - 2; ++i)
+    for (std::size_t i = 1; i < lines.size() - 2; ++i) {
         EXPECT_EQ(lines[i].size(), lines[0].size()) << "line " << i;
+    }
 }
 
 TEST(DisplayTest, IndexWidthGrowsWithRowCount) {
