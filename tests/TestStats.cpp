@@ -867,7 +867,7 @@ TEST(StatsOverflowTest, MatchesBuiltinInt128OnRandomExtremes) {
     for (int round = 0; round < 3000; ++round) {
         std::vector<std::int64_t> v(1 + gen() % 9);
         for (auto& x : v) x = pool[gen() % pool.size()];
-        __int128 exact = 0;
+        __extension__ __int128 exact = 0;
         for (const auto x : v) exact += x;
         const bool fits = exact >= std::numeric_limits<std::int64_t>::min() &&
                           exact <= std::numeric_limits<std::int64_t>::max();
