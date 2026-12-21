@@ -921,3 +921,19 @@ TEST(FixedStringTest, DeducesLengthWithoutTerminator) {
         std::is_same_v<decltype(s), const CSVReader::fixed_string<3>>);
     static_assert(static_cast<std::string_view>(s) == "abc");
 }
+
+TEST(RowViewRawTest, InRange) {
+    const CSVRow r = make_row({"a", "b"});
+    const auto rv = view_of(r);
+    EXPECT_EQ(rv.raw(0), "a");
+    EXPECT_EQ(rv.raw(1), "b");
+}
+
+#ifndef NDEBUG
+TEST(RowViewRawDeathTest, OutOfRangeAssertsInDebugBuilds) {
+    const CSVRow r = make_row({"a"});
+    const auto rv = view_of(r);
+    EXPECT_DEATH((void)rv.raw(1), "out of range");
+    EXPECT_DEATH((void)RowView{}.raw(0), "out of range");
+}
+#endif

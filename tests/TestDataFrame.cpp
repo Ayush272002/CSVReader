@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1422,4 +1423,90 @@ TEST(DisplayTest, TrailingSpacesInValuesAreKept) {
     std::vector<AnyColumn> cols;
     cols.emplace_back(StrCol("s", std::vector{"x  "s, "  y"s}));
     EXPECT_EQ(frame_of(std::move(cols)).to_string(), "     s\n0  x  \n1    y");
+}
+
+template <typename D>
+concept GetOnConstRvalue =
+    requires { std::declval<const D&&>().template get<double>("x"); };
+
+template <typename D>
+concept ColumnOnConstRvalue =
+    requires { std::declval<const D&&>().column("x"); };
+
+TEST(DataFrameTemporaryTest, GetOnLvalueReturnsPointer) {
+    static_assert(std::is_same_v<
+                  decltype(std::declval<const DataFrame&>().get<double>("x")),
+                  const DblCol*>);
+    static_assert(
+        std::is_same_v<decltype(std::declval<const DataFrame&>().column("x")),
+                       const AnyColumn*>);
+    static_assert(
+        std::is_same_v<decltype(std::declval<const DataFrame&>().columns()),
+                       const Names&>);
+}
+
+TEST(DataFrameTemporaryTest, GetOnTemporaryReturnsOwningOptional) {
+    static_assert(std::is_same_v<decltype(DataFrame{}.get<double>("x")),
+                                 std::optional<DblCol>>);
+    static_assert(std::is_same_v<decltype(DataFrame{}.column("x")),
+                                 std::optional<AnyColumn>>);
+    static_assert(std::is_same_v<decltype(DataFrame{}.columns()),
+                                 std::vector<std::string>>);
+}
+
+TEST(DataFrameTemporaryTest, StoringAPointerFromATemporaryDoesNotCompile) {
+    static_assert(!std::is_convertible_v<decltype(DataFrame{}.get<double>("x")),
+                                         const DblCol*>);
+    static_assert(!std::is_convertible_v<decltype(DataFrame{}.column("x")),
+                                         const AnyColumn*>);
+}
+
+TEST(DataFrameTemporaryTest, ConstRvalueAccessIsDeleted) {
+    static_assert(!GetOnConstRvalue<DataFrame>);
+    static_assert(!ColumnOnConstRvalue<DataFrame>);
+}
+
+TEST(DataFrameTemporaryTest, DescribeResultCanBeKept) {
+    const auto id = small_frame().describe().get<double>("id");
+    ASSERT_TRUE(id.has_value());
+    EXPECT_EQ((*id)[0], OptD{6.0});
+    EXPECT_EQ((*id)[1], OptD{3.5});
+    EXPECT_EQ(id->name(), "id");
+}
+
+TEST(DataFrameTemporaryTest, OneLinersStillWork) {
+    EXPECT_EQ(small_frame().get<std::int64_t>("id")->sum(), 21);
+    EXPECT_EQ(read_text("x\n1\n2\n").get<std::int64_t>("x")->max(), OptI{2});
+    EXPECT_EQ(small_frame().head(2).columns(), (Names{"id", "score", "name"}));
+    EXPECT_EQ(CSVReader::dtype_of(*small_frame().column("score")),
+              DType::Double);
+    const auto read_back = CSVReader::read(dataFile("test_basic.csv"));
+    ASSERT_TRUE(read_back.has_value());
+    EXPECT_EQ(CSVReader::read(dataFile("test_basic.csv"))
+                  ->get<double>("score")
+                  ->size(),
+              3u);
+}
+
+TEST(DataFrameTemporaryTest, MissingOrWrongTypeOnTemporaryIsNullopt) {
+    EXPECT_FALSE(small_frame().get<std::int64_t>("nope").has_value());
+    EXPECT_FALSE(small_frame().get<double>("id").has_value());
+    EXPECT_FALSE(small_frame().column("nope").has_value());
+}
+
+TEST(DataFrameTemporaryTest, ColumnMovedOutKeepsNulls) {
+    const auto score = small_frame().get<double>("score");
+    ASSERT_TRUE(score.has_value());
+    EXPECT_EQ(score->size(), 6u);
+    EXPECT_TRUE(score->is_null(1));
+    EXPECT_EQ(score->null_count(), 1u);
+}
+
+TEST(DataFrameTemporaryTest, MovedOutColumnCanBuildANewFrame) {
+    auto id = small_frame().column("id");
+    ASSERT_TRUE(id.has_value());
+    std::vector<AnyColumn> cols;
+    cols.push_back(std::move(*id));
+    const DataFrame df(std::move(cols));
+    EXPECT_EQ(df.shape(), (Shape{6, 1}));
 }

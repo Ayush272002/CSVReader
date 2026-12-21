@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <expected>
@@ -92,12 +93,15 @@ namespace CSVReader {
         }
 
         /**
-         * @brief Access a field by index as a string_view.
+         * @brief Access a field by index as a string_view, without a bounds
+         * check in release builds (like span::operator[]); debug builds
+         * assert index < size(). Use get<T>() for a checked access.
          * @param index Field index
          * @return std::string_view Field value
          */
         [[nodiscard]] constexpr std::string_view raw(
             const std::size_t index) const {
+            assert(index < fields.size() && "RowView::raw: index out of range");
             return fields[index];
         }
 
