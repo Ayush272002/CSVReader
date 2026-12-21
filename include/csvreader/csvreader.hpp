@@ -1,5 +1,7 @@
 #pragma once
 
+#include <csvreader/version.hpp>
+
 #include "column.hpp"
 #include "dataframe.hpp"
 #include "parser.hpp"
