@@ -1,12 +1,11 @@
 name: Set up C++ toolchain
 description: >
-  Installs a compiler (GCC 14 or the distro g++, Clang 21 with libc++, or Apple
-  Clang), CMake, Ninja and uv-managed Conan, and restores the Conan package
-  cache.
+  Installs a compiler (GCC 14 or the distro g++, or Clang 21 with libc++),
+  CMake, Ninja and uv-managed Conan, and restores the Conan package cache.
 
 inputs:
   compiler:
-    description: gcc, clang or apple-clang
+    description: gcc or clang
     required: true
   cache-suffix:
     description: >
@@ -57,13 +56,6 @@ runs:
           echo "LDFLAGS=-stdlib=libc++ -lc++abi"
         } >> "$GITHUB_ENV"
         clang++-21 --version
-
-    - name: Install Ninja
-      if: inputs.compiler == 'apple-clang'
-      shell: bash
-      run: |
-        brew install ninja
-        clang++ --version
 
     - name: Install CMake
       uses: jwlawson/actions-setup-cmake@v2

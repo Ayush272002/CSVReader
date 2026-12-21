@@ -28,8 +28,8 @@ std::cout << *df << '\n' << df->describe() << '\n';
 
 ## Building and testing
 
-Requirements: CMake 3.25+, Ninja, a C++23 compiler (GCC 14, Clang 18+ or Apple
-Clang 16+), and [uv](https://docs.astral.sh/uv/) for Conan.
+Requirements: CMake 3.25+, Ninja, a C++23 compiler (GCC 14+ or Clang 21+), and
+[uv](https://docs.astral.sh/uv/) for Conan.
 
 ```sh
 uv sync                                # installs Conan and prek into .venv

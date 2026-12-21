@@ -650,8 +650,9 @@ TEST(StatsQuantileTest, EndpointsAreMinAndMax) {
 }
 
 TEST(StatsQuantileTest, SingleValue) {
-    for (const double q : {0.0, 0.3, 0.5, 1.0})
+    for (const double q : {0.0, 0.3, 0.5, 1.0}) {
         EXPECT_EQ(stats::quantile(std::vector{10.0}, q), OptD{10.0}) << q;
+    }
 }
 
 TEST(StatsQuantileTest, SkipsNulls) {
@@ -870,10 +871,11 @@ TEST(StatsOverflowTest, MatchesBuiltinInt128OnRandomExtremes) {
         for (const auto x : v) exact += x;
         const bool fits = exact >= std::numeric_limits<std::int64_t>::min() &&
                           exact <= std::numeric_limits<std::int64_t>::max();
-        if (fits)
+        if (fits) {
             EXPECT_EQ(stats::sum(v), static_cast<std::int64_t>(exact));
-        else
+        } else {
             EXPECT_THROW((void)stats::sum(v), std::overflow_error);
+        }
         EXPECT_DOUBLE_EQ(*stats::mean(v), static_cast<double>(exact) /
                                               static_cast<double>(v.size()));
     }

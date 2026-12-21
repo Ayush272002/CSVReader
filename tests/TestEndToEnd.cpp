@@ -107,11 +107,12 @@ TEST(HousingEndToEndTest, ShapeAndTypes) {
         (Names{"price", "area", "bedrooms", "bathrooms", "stories", "mainroad",
                "guestroom", "basement", "hotwaterheating", "airconditioning",
                "parking", "prefarea", "furnishingstatus"}));
-    for (const auto& name : df.columns())
+    for (const auto& name : df.columns()) {
         EXPECT_EQ(std::visit([](const auto& c) { return c.null_count(); },
                              *df.column(name)),
                   0u)
             << name;
+    }
 }
 
 TEST(HousingEndToEndTest, PriceStatsMatchReference) {
@@ -214,13 +215,14 @@ TEST(HousingEndToEndTest, AgreesWithRawParser) {
             const std::string raw((*row)[c]);
             std::visit(
                 [&]<typename T>(const Column<T>& column) {
-                    if constexpr (std::same_as<T, std::int64_t>)
+                    if constexpr (std::same_as<T, std::int64_t>) {
                         EXPECT_EQ(std::to_string(*column[r]), raw)
                             << name << " row " << r;
-                    else if constexpr (std::same_as<T, std::string>)
+                    } else if constexpr (std::same_as<T, std::string>) {
                         EXPECT_EQ(*column[r], raw) << name << " row " << r;
-                    else
+                    } else {
                         ADD_FAILURE() << "unexpected type for " << name;
+                    }
                 },
                 *df.column(name));
         }
@@ -596,9 +598,10 @@ TEST_P(RandomRoundTripTest, StatsAndFiltersMatchReference) {
             [&]<typename T>(const Column<T>& whole) {
                 const auto& h = std::get<Column<T>>(*head.column(name));
                 const auto& t = std::get<Column<T>>(*tail.column(name));
-                for (std::size_t r = 0; r < n; ++r)
+                for (std::size_t r = 0; r < n; ++r) {
                     EXPECT_EQ(whole[r], r < k ? h[r] : t[r - k])
                         << name << " row " << r;
+                }
                 EXPECT_EQ(h.null_count() + t.null_count(), whole.null_count());
             },
             *df.column(name));
@@ -609,9 +612,10 @@ TEST_P(RandomRoundTripTest, StatsAndFiltersMatchReference) {
     const auto selected = df.select(reversed);
     ASSERT_TRUE(selected.has_value());
     EXPECT_EQ(selected->columns(), reversed);
-    for (const auto& name : df.columns())
+    for (const auto& name : df.columns()) {
         EXPECT_EQ(CSVReader::dtype_of(*selected->column(name)),
                   CSVReader::dtype_of(*df.column(name)));
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Seeds, RandomRoundTripTest,
@@ -731,8 +735,9 @@ TEST(FuzzEndToEndTest, RandomStructuredRowsNeverCrash) {
                 EXPECT_TRUE(r.error().row.has_value());
                 continue;
             }
-            for (const auto& name : r->columns())
+            for (const auto& name : r->columns()) {
                 EXPECT_EQ(CSVReader::size_of(*r->column(name)), r->num_rows());
+            }
         }
     }
 }
@@ -788,9 +793,10 @@ TEST(HousingEndToEndTest, DescribeMatchesReference) {
     for (const auto& [name, values] : expected) {
         const auto& c = column_of<double>(d, name);
         ASSERT_EQ(c.size(), 8u);
-        for (std::size_t r = 0; r < 8; ++r)
+        for (std::size_t r = 0; r < 8; ++r) {
             EXPECT_NEAR(*c[r], values[r], std::abs(values[r]) * 1e-12)
                 << name << " row " << r;
+        }
     }
 }
 
@@ -886,12 +892,14 @@ TEST_P(RandomWriteTest, DisplayKeepsTableShape) {
         opt.max_rows < df.num_rows() && opt.truncated_rows < df.num_rows();
     EXPECT_EQ(table - 1, rows_cut ? opt.truncated_rows + 1 : df.num_rows());
     const auto width = CSVReader::detail::utf8_width(lines[0]);
-    for (std::size_t i = 1; i < table; ++i)
+    for (std::size_t i = 1; i < table; ++i) {
         EXPECT_EQ(CSVReader::detail::utf8_width(lines[i]), width)
             << "line " << i;
-    if (cut)
+    }
+    if (cut) {
         EXPECT_EQ(lines.back(), std::format("[{} rows x {} columns]",
                                             df.num_rows(), df.num_columns()));
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Seeds, RandomWriteTest,

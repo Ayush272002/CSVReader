@@ -25,8 +25,6 @@ jobs:
           - { os: ubuntu-latest, compiler: gcc, preset: release }
           - { os: ubuntu-latest, compiler: clang, preset: debug }
           - { os: ubuntu-latest, compiler: clang, preset: release }
-          - { os: macos-latest, compiler: apple-clang, preset: debug }
-          - { os: macos-latest, compiler: apple-clang, preset: release }
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-cpp
