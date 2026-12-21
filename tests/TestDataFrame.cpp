@@ -2,8 +2,13 @@
 
 #include <cmath>
 #include <cstdint>
+#include <format>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -864,4 +869,557 @@ TEST(DataFrameDescribeTest, AfterReadAndFilter) {
     EXPECT_EQ(v[1], OptD{2.0});
     EXPECT_EQ(v[3], OptD{1.0});
     EXPECT_EQ(v[7], OptD{3.0});
+}
+
+static DataFrame frame_of(std::vector<AnyColumn> cols) {
+    return DataFrame(std::move(cols));
+}
+
+static std::string csv_of(const DataFrame& df,
+                          const CSVReader::WriteOptions& opt = {}) {
+    auto text = df.to_csv_string(opt);
+    EXPECT_TRUE(text.has_value()) << (text ? "" : text.error().message);
+    return text ? *text : std::string{};
+}
+
+static std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (true) {
+        const auto end = text.find('\n', start);
+        out.push_back(text.substr(start, end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return out;
+}
+
+TEST(CellTextTest, FormatsEachType) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(IntCol("i", std::vector<OptI>{-42, std::nullopt}));
+    cols.emplace_back(DblCol("d", std::vector{3.0, 0.1}));
+    cols.emplace_back(BoolCol("b", std::vector{true, false}));
+    cols.emplace_back(StrCol("s", std::vector{"x y"s, ""s}));
+    const auto df = frame_of(std::move(cols));
+    EXPECT_EQ(CSVReader::cell_text(*df.column("i"), 0), OptS{"-42"});
+    EXPECT_EQ(CSVReader::cell_text(*df.column("i"), 1), std::nullopt);
+    EXPECT_EQ(CSVReader::cell_text(*df.column("d"), 0), OptS{"3.0"});
+    EXPECT_EQ(CSVReader::cell_text(*df.column("d"), 1), OptS{"0.1"});
+    EXPECT_EQ(CSVReader::cell_text(*df.column("b"), 1), OptS{"false"});
+    EXPECT_EQ(CSVReader::cell_text(*df.column("s"), 1), OptS{""});
+}
+
+TEST(CellTextTest, DoubleFormatting) {
+    using CSVReader::detail::format_double;
+    EXPECT_EQ(format_double(3.0), "3.0");
+    EXPECT_EQ(format_double(-0.0), "-0.0");
+    EXPECT_EQ(format_double(0.1), "0.1");
+    EXPECT_EQ(format_double(0.1 + 0.2), "0.30000000000000004");
+    EXPECT_EQ(format_double(1e300), "1e+300");
+    EXPECT_EQ(format_double(1e-300), "1e-300");
+    EXPECT_EQ(format_double(123456789.0), "123456789.0");
+    EXPECT_EQ(format_double(std::numeric_limits<double>::infinity()), "inf");
+    EXPECT_EQ(format_double(-std::numeric_limits<double>::infinity()), "-inf");
+    EXPECT_EQ(format_double(std::numeric_limits<double>::quiet_NaN()), "nan");
+}
+
+TEST(CellTextTest, DoubleTextReadsBackExactly) {
+    std::mt19937_64 gen(5);
+    std::uniform_real_distribution<double> dist(-1e6, 1e6);
+    for (int i = 0; i < 2000; ++i) {
+        const double v = dist(gen) * std::pow(10.0, i % 40 - 20);
+        EXPECT_EQ(CSVReader::detail::parse_double(
+                      CSVReader::detail::format_double(v)),
+                  OptD{v});
+    }
+}
+
+TEST(CellTextTest, DtypeNames) {
+    EXPECT_EQ(CSVReader::dtype_name(DType::Bool), "bool");
+    EXPECT_EQ(CSVReader::dtype_name(DType::Int64), "int64");
+    EXPECT_EQ(CSVReader::dtype_name(DType::Double), "double");
+    EXPECT_EQ(CSVReader::dtype_name(DType::String), "string");
+    EXPECT_EQ(CSVReader::dtype_name(DType::Null), "null");
+}
+
+TEST(DisplayTest, SmallFrameExact) {
+    const std::string expected =
+        "   id  score  name\n"
+        "0   1    1.5     a\n"
+        "1   2     NA     b\n"
+        "2   3    3.5     c\n"
+        "3   4    4.5    NA\n"
+        "4   5    5.5     e\n"
+        "5   6    6.5     f";
+    EXPECT_EQ(small_frame().to_string(), expected);
+}
+
+TEST(DisplayTest, StreamOperatorMatchesToString) {
+    const auto df = small_frame();
+    std::ostringstream os;
+    os << df;
+    EXPECT_EQ(os.str(), df.to_string());
+}
+
+TEST(DisplayTest, CustomNullText) {
+    CSVReader::DisplayOptions opt;
+    opt.null_text = "<null>";
+    const auto out = small_frame().to_string(opt);
+    EXPECT_NE(out.find("<null>"), std::string::npos);
+    EXPECT_EQ(out.find("NA"), std::string::npos);
+}
+
+TEST(DisplayTest, BoolsDoublesAndEscapes) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(BoolCol("ok", std::vector{true, false}));
+    cols.emplace_back(DblCol("x", std::vector{3.0, -0.5}));
+    cols.emplace_back(StrCol("s", std::vector{"a\nb"s, "t\tc\r"s}));
+    const std::string expected =
+        "      ok     x       s\n"
+        "0   true   3.0    a\\nb\n"
+        "1  false  -0.5  t\\tc\\r";
+    EXPECT_EQ(frame_of(std::move(cols)).to_string(), expected);
+}
+
+TEST(DisplayTest, Utf8AlignsByCodePoints) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("w", std::vector{"caf\xC3\xA9"s, "abcde"s}));
+    const auto lines = lines_of(frame_of(std::move(cols)).to_string());
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[1], "0   caf\xC3\xA9");
+    EXPECT_EQ(lines[2], "1  abcde");
+}
+
+TEST(DisplayTest, LongCellsAreCut) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{std::string(80, 'x')}));
+    const auto lines = lines_of(frame_of(std::move(cols)).to_string());
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[1], "0  " + std::string(47, 'x') + "...");
+}
+
+TEST(DisplayTest, CuttingNeverSplitsACodePoint) {
+    std::string s;
+    for (int i = 0; i < 30; ++i) s += "\xC3\xA9";
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{s}));
+    CSVReader::DisplayOptions opt;
+    opt.max_colwidth = 10;
+    const auto lines = lines_of(frame_of(std::move(cols)).to_string(opt));
+    std::string expected_cell;
+    for (int i = 0; i < 7; ++i) expected_cell += "\xC3\xA9";
+    EXPECT_EQ(lines[1], "0  " + expected_cell + "...");
+}
+
+TEST(DisplayTest, ColumnNamesAreCutToo) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(
+        IntCol(std::string(60, 'n'), std::vector<std::int64_t>{1}));
+    CSVReader::DisplayOptions opt;
+    opt.max_colwidth = 8;
+    const auto lines = lines_of(frame_of(std::move(cols)).to_string(opt));
+    EXPECT_EQ(lines[0], "   nnnnn...");
+}
+
+TEST(DisplayTest, NoColWidthLimit) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{std::string(200, 'y')}));
+    CSVReader::DisplayOptions opt;
+    opt.max_colwidth = 0;
+    EXPECT_NE(
+        frame_of(std::move(cols)).to_string(opt).find(std::string(200, 'y')),
+        std::string::npos);
+}
+
+static DataFrame counting_frame(const std::size_t rows,
+                                const std::size_t cols) {
+    std::vector<AnyColumn> out;
+    for (std::size_t c = 0; c < cols; ++c) {
+        std::vector<std::int64_t> v(rows);
+        for (std::size_t r = 0; r < rows; ++r)
+            v[r] = static_cast<std::int64_t>(r * 100 + c);
+        out.emplace_back(IntCol(std::format("c{}", c), std::move(v)));
+    }
+    return DataFrame(std::move(out));
+}
+
+TEST(DisplayTest, RowsCutAboveSixty) {
+    const auto lines = lines_of(counting_frame(61, 2).to_string());
+    ASSERT_EQ(lines.size(), 1u + 5 + 1 + 5 + 2);
+    EXPECT_EQ(lines[1].substr(0, 2), "0 ");
+    EXPECT_EQ(lines[5].substr(0, 2), "4 ");
+    EXPECT_EQ(lines[6].substr(0, 3), "...");
+    EXPECT_EQ(lines[7].substr(0, 3), "56 ");
+    EXPECT_EQ(lines[11].substr(0, 3), "60 ");
+    EXPECT_EQ(lines[12], "");
+    EXPECT_EQ(lines[13], "[61 rows x 2 columns]");
+}
+
+TEST(DisplayTest, ExactlySixtyRowsNotCut) {
+    const auto lines = lines_of(counting_frame(60, 1).to_string());
+    EXPECT_EQ(lines.size(), 61u);
+    EXPECT_EQ(lines.back().substr(0, 3), "59 ");
+}
+
+TEST(DisplayTest, NoRowLimit) {
+    CSVReader::DisplayOptions opt;
+    opt.max_rows = 0;
+    EXPECT_EQ(lines_of(counting_frame(500, 1).to_string(opt)).size(), 501u);
+}
+
+TEST(DisplayTest, OddTruncatedRowsPutsExtraAtTop) {
+    CSVReader::DisplayOptions opt;
+    opt.max_rows = 5;
+    opt.truncated_rows = 3;
+    const auto lines = lines_of(counting_frame(10, 1).to_string(opt));
+    ASSERT_EQ(lines.size(), 1u + 2 + 1 + 1 + 2);
+    EXPECT_EQ(lines[2].substr(0, 1), "1");
+    EXPECT_EQ(lines[3].substr(0, 3), "...");
+    EXPECT_EQ(lines[4].substr(0, 1), "9");
+}
+
+TEST(DisplayTest, TruncatedRowsLargerThanFrameShowsAll) {
+    CSVReader::DisplayOptions opt;
+    opt.max_rows = 2;
+    opt.truncated_rows = 10;
+    const auto out = counting_frame(4, 1).to_string(opt);
+    EXPECT_EQ(lines_of(out).size(), 5u);
+    EXPECT_EQ(out.find("..."), std::string::npos);
+}
+
+TEST(DisplayTest, ColumnsCutAboveTwenty) {
+    const auto lines = lines_of(counting_frame(2, 25).to_string());
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_NE(lines[0].find("c9"), std::string::npos);
+    EXPECT_EQ(lines[0].find("c10 "), std::string::npos);
+    EXPECT_NE(lines[0].find("..."), std::string::npos);
+    EXPECT_NE(lines[0].find("c15"), std::string::npos);
+    EXPECT_NE(lines[0].find("c24"), std::string::npos);
+    EXPECT_EQ(lines[0].find("c14"), std::string::npos);
+    EXPECT_EQ(lines[4], "[2 rows x 25 columns]");
+}
+
+TEST(DisplayTest, RowsAndColumnsCutTogether) {
+    const auto lines = lines_of(counting_frame(100, 30).to_string());
+    EXPECT_EQ(lines.back(), "[100 rows x 30 columns]");
+    EXPECT_NE(lines[6].find("..."), std::string::npos);
+}
+
+TEST(DisplayTest, AllTableLinesHaveEqualWidth) {
+    const auto lines = lines_of(counting_frame(100, 30).to_string());
+    for (std::size_t i = 1; i < lines.size() - 2; ++i)
+        EXPECT_EQ(lines[i].size(), lines[0].size()) << "line " << i;
+}
+
+TEST(DisplayTest, IndexWidthGrowsWithRowCount) {
+    CSVReader::DisplayOptions opt;
+    opt.max_rows = 0;
+    const auto lines = lines_of(counting_frame(12, 1).to_string(opt));
+    EXPECT_EQ(lines[1].substr(0, 3), "0  ");
+    EXPECT_EQ(lines[12].substr(0, 3), "11 ");
+}
+
+TEST(DisplayTest, EmptyFrames) {
+    EXPECT_EQ(DataFrame{}.to_string(), "Empty DataFrame");
+    EXPECT_EQ(small_frame().head(0).to_string(),
+              "Empty DataFrame\nColumns: [id, score, name]");
+}
+
+TEST(DisplayTest, AllNullColumn) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(
+        DblCol("x", std::vector<OptD>{std::nullopt, std::nullopt}));
+    EXPECT_EQ(frame_of(std::move(cols)).to_string(), "    x\n0  NA\n1  NA");
+}
+
+TEST(DisplayTest, DescribeIsDisplayable) {
+    const auto lines = lines_of(small_frame().describe().to_string());
+    ASSERT_EQ(lines.size(), 9u);
+    EXPECT_NE(lines[1].find("count"), std::string::npos);
+    EXPECT_NE(lines[1].find("6.0"), std::string::npos);
+}
+
+TEST(InfoTest, SmallFrameExact) {
+    const auto mem = 6 * (sizeof(std::int64_t) + 1) + 6 * (sizeof(double) + 1) +
+                     6 * (sizeof(std::string) + 1) + 5;
+    const std::string expected =
+        "CSVReader::DataFrame\n"
+        "Rows: 6, Columns: 3\n"
+        "#  Column  Non-Null Count  Dtype\n"
+        "-  ------  --------------  ------\n"
+        "0  id      6 non-null      int64\n"
+        "1  score   5 non-null      double\n"
+        "2  name    5 non-null      string\n"
+        "dtypes: double(1), int64(1), string(1)\n"
+        "memory usage: " +
+        std::to_string(mem) + " bytes";
+    EXPECT_EQ(small_frame().info(), expected);
+    EXPECT_EQ(small_frame().memory_usage(), mem);
+}
+
+TEST(InfoTest, EmptyFrame) {
+    const std::string expected =
+        "CSVReader::DataFrame\n"
+        "Rows: 0, Columns: 0\n"
+        "#  Column  Non-Null Count  Dtype\n"
+        "-  ------  --------------  -----\n"
+        "dtypes: none\n"
+        "memory usage: 0 bytes";
+    EXPECT_EQ(DataFrame{}.info(), expected);
+}
+
+TEST(InfoTest, ManyColumnsRightAlignNumbers) {
+    const auto lines = lines_of(counting_frame(1, 12).info());
+    EXPECT_EQ(lines[2].substr(0, 3), " # ");
+    EXPECT_EQ(lines[4].substr(0, 3), " 0 ");
+    EXPECT_EQ(lines[15].substr(0, 3), "11 ");
+    EXPECT_EQ(lines[16], "dtypes: int64(12)");
+}
+
+TEST(InfoTest, BoolDtypeAndNullCounts) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(BoolCol("b", std::vector<std::optional<bool>>{
+                                       true, std::nullopt, std::nullopt}));
+    const auto out = frame_of(std::move(cols)).info();
+    EXPECT_NE(out.find("1 non-null"), std::string::npos);
+    EXPECT_NE(out.find("dtypes: bool(1)"), std::string::npos);
+}
+
+TEST(InfoTest, MemoryUsageUnits) {
+    using CSVReader::detail::human_bytes;
+    EXPECT_EQ(human_bytes(0), "0 bytes");
+    EXPECT_EQ(human_bytes(1023), "1023 bytes");
+    EXPECT_EQ(human_bytes(1024), "1.0 KB");
+    EXPECT_EQ(human_bytes(1536), "1.5 KB");
+    EXPECT_EQ(human_bytes(1024 * 1024), "1.0 MB");
+    EXPECT_EQ(human_bytes(std::size_t{5} * 1024 * 1024 * 1024), "5.0 GB");
+}
+
+TEST(InfoTest, MemoryGrowsWithStrings) {
+    std::vector<AnyColumn> a;
+    a.emplace_back(StrCol("s", std::vector{"x"s}));
+    std::vector<AnyColumn> b;
+    b.emplace_back(StrCol("s", std::vector{std::string(1000, 'x')}));
+    EXPECT_EQ(frame_of(std::move(b)).memory_usage() -
+                  frame_of(std::move(a)).memory_usage(),
+              999u);
+}
+
+TEST(ToCsvTest, SmallFrameExact) {
+    EXPECT_EQ(
+        csv_of(small_frame()),
+        "id,score,name\n1,1.5,a\n2,,b\n3,3.5,c\n4,4.5,\n5,5.5,e\n6,6.5,f\n");
+}
+
+TEST(ToCsvTest, QuotesOnlyWhenNeeded) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(
+        StrCol("s", std::vector{"plain"s, "a,b"s, "say \"hi\""s, "two\nlines"s,
+                                "cr\rhere"s, "  spaced  "s, "semi;colon"s}));
+    EXPECT_EQ(csv_of(frame_of(std::move(cols))),
+              "s\nplain\n\"a,b\"\n\"say \"\"hi\"\"\"\n\"two\nlines\"\n"
+              "\"cr\rhere\"\n  spaced  \nsemi;colon\n");
+}
+
+TEST(ToCsvTest, HeaderNamesAreQuotedToo) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(IntCol("a,b", std::vector<std::int64_t>{1}));
+    cols.emplace_back(IntCol("c\"d", std::vector<std::int64_t>{2}));
+    EXPECT_EQ(csv_of(frame_of(std::move(cols))), "\"a,b\",\"c\"\"d\"\n1,2\n");
+}
+
+TEST(ToCsvTest, NoHeader) {
+    CSVReader::WriteOptions opt;
+    opt.header = false;
+    EXPECT_EQ(csv_of(small_frame().head(2), opt), "1,1.5,a\n2,,b\n");
+}
+
+TEST(ToCsvTest, NullText) {
+    CSVReader::WriteOptions opt;
+    opt.null_text = "NA";
+    EXPECT_EQ(csv_of(small_frame().head(2), opt),
+              "id,score,name\n1,1.5,a\n2,NA,b\n");
+}
+
+TEST(ToCsvTest, NullTextIsQuotedWhenNeeded) {
+    CSVReader::WriteOptions opt;
+    opt.null_text = "n,a";
+    EXPECT_EQ(csv_of(small_frame().head(2).tail(1), opt),
+              "id,score,name\n2,\"n,a\",b\n");
+}
+
+TEST(ToCsvTest, OtherDelimiters) {
+    CSVReader::WriteOptions opt;
+    opt.delimiter = ';';
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("a", std::vector{"x,y"s, "p;q"s}));
+    cols.emplace_back(DblCol("b", std::vector{1.0, 2.5}));
+    EXPECT_EQ(csv_of(frame_of(std::move(cols)), opt),
+              "a;b\nx,y;1.0\n\"p;q\";2.5\n");
+}
+
+TEST(ToCsvTest, TabDelimiterQuotesTabs) {
+    CSVReader::WriteOptions opt;
+    opt.delimiter = '\t';
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("a", std::vector{"x\ty"s}));
+    cols.emplace_back(StrCol("b", std::vector{"z"s}));
+    EXPECT_EQ(csv_of(frame_of(std::move(cols)), opt), "a\tb\n\"x\ty\"\tz\n");
+}
+
+TEST(ToCsvTest, LineTerminators) {
+    for (const std::string term : {"\n", "\r\n", "\r"}) {
+        CSVReader::WriteOptions opt;
+        opt.line_terminator = term;
+        EXPECT_EQ(csv_of(small_frame().head(1), opt),
+                  "id,score,name" + term + "1,1.5,a" + term);
+    }
+}
+
+TEST(ToCsvTest, InvalidOptions) {
+    for (const char d : {'"', '\n', '\r'}) {
+        CSVReader::WriteOptions opt;
+        opt.delimiter = d;
+        const auto r = small_frame().to_csv_string(opt);
+        ASSERT_FALSE(r.has_value());
+        EXPECT_EQ(r.error().kind, Error::Kind::InvalidArgument);
+    }
+    for (const std::string term : {"", "\n\n", ";", "\n\r"}) {
+        CSVReader::WriteOptions opt;
+        opt.line_terminator = term;
+        EXPECT_FALSE(small_frame().to_csv_string(opt).has_value());
+    }
+}
+
+TEST(ToCsvTest, SingleColumnNullsAreQuotedSoLinesAreNotBlank) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(IntCol("x", std::vector<OptI>{1, std::nullopt, 3}));
+    const auto text = csv_of(frame_of(std::move(cols)));
+    EXPECT_EQ(text, "x\n1\n\"\"\n3\n");
+    const auto back = read_text(text);
+    ASSERT_EQ(back.num_rows(), 3u);
+    EXPECT_TRUE(column_of<std::int64_t>(back, "x").is_null(1));
+}
+
+TEST(ToCsvTest, DoublesKeepTheirType) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(DblCol("x", std::vector{1.0, 2.0, -3.0}));
+    const auto text = csv_of(frame_of(std::move(cols)));
+    EXPECT_EQ(text, "x\n1.0\n2.0\n-3.0\n");
+    EXPECT_EQ(read_text(text).dtypes(), (std::vector{DType::Double}));
+}
+
+TEST(ToCsvTest, ZeroRowsWritesHeaderOnly) {
+    EXPECT_EQ(csv_of(small_frame().head(0)), "id,score,name\n");
+    CSVReader::WriteOptions opt;
+    opt.header = false;
+    EXPECT_EQ(csv_of(small_frame().head(0), opt), "");
+}
+
+TEST(ToCsvTest, NoColumnsWritesNothing) { EXPECT_EQ(csv_of(DataFrame{}), ""); }
+
+TEST(ToCsvTest, WritesFileThatReadsBack) {
+    const TempCsv f("");
+    const auto df = small_frame();
+    const auto written = df.to_csv(f.path());
+    ASSERT_TRUE(written.has_value()) << written.error().message;
+    const auto back = read_ok(f.path());
+    EXPECT_EQ(back.columns(), df.columns());
+    EXPECT_EQ(back.dtypes(), df.dtypes());
+    EXPECT_EQ(column_of<double>(back, "score")[2], OptD{3.5});
+    EXPECT_TRUE(column_of<double>(back, "score").is_null(1));
+    EXPECT_TRUE(column_of<std::string>(back, "name").is_null(3));
+}
+
+TEST(ToCsvTest, OverwritesExistingFile) {
+    const TempCsv f("old content that is much longer than the new one\n");
+    ASSERT_TRUE(small_frame().head(1).to_csv(f.path()).has_value());
+    std::ifstream in(f.path(), std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)), {});
+    EXPECT_EQ(content, "id,score,name\n1,1.5,a\n");
+}
+
+TEST(ToCsvTest, UnwritablePathIsError) {
+    const auto r = small_frame().to_csv("/definitely/not/a/dir/out.csv");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, Error::Kind::WriteFailed);
+}
+
+TEST(ToCsvTest, InvalidOptionsDoNotTouchTheFile) {
+    const TempCsv f("keep me\n");
+    CSVReader::WriteOptions opt;
+    opt.delimiter = '"';
+    EXPECT_FALSE(small_frame().to_csv(f.path(), opt).has_value());
+    std::ifstream in(f.path(), std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(in)), {});
+    EXPECT_EQ(content, "keep me\n");
+}
+
+TEST(ToCsvTest, NonFiniteDoublesAreWrittenAsText) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(
+        DblCol("x", std::vector{std::numeric_limits<double>::infinity(),
+                                std::numeric_limits<double>::quiet_NaN()}));
+    EXPECT_EQ(csv_of(frame_of(std::move(cols))), "x\ninf\nnan\n");
+}
+
+TEST(RoundTripTest, SmallFrame) {
+    const auto df = small_frame();
+    const auto back = read_text(csv_of(df));
+    EXPECT_EQ(back.dtypes(), df.dtypes());
+    EXPECT_EQ(csv_of(back), csv_of(df));
+}
+
+TEST(RoundTripTest, StringsThatLookLikeOtherTypesNeedOverrides) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{"123"s, "007"s}));
+    const auto df = frame_of(std::move(cols));
+    const auto text = csv_of(df);
+    EXPECT_EQ(read_text(text).dtypes(), (std::vector{DType::Int64}));
+    ReadOptions opt;
+    opt.dtypes = {{"s", DType::String}};
+    const auto back = read_text(text, opt);
+    EXPECT_EQ(column_of<std::string>(back, "s")[1], OptS{"007"});
+}
+
+TEST(RoundTripTest, StringsEqualToNullTokensComeBackNull) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{"NA"s, ""s, "ok"s}));
+    const auto back = read_text(csv_of(frame_of(std::move(cols))));
+    EXPECT_EQ(column_of<std::string>(back, "s").null_count(), 2u);
+}
+
+TEST(RoundTripTest, EveryOptionCombination) {
+    const auto df = small_frame();
+    for (const char d : {',', ';', '\t', '|'}) {
+        for (const std::string term : {"\n", "\r\n", "\r"}) {
+            for (const std::string null_text : {"", "NA", "null"}) {
+                CSVReader::WriteOptions w;
+                w.delimiter = d;
+                w.line_terminator = term;
+                w.null_text = null_text;
+                ReadOptions r;
+                r.delimiter = d;
+                const auto back = read_text(csv_of(df, w), r);
+                EXPECT_EQ(csv_of(back), csv_of(df))
+                    << int(d) << " " << term.size() << " " << null_text;
+            }
+        }
+    }
+}
+
+TEST(RoundTripTest, WithoutHeader) {
+    CSVReader::WriteOptions w;
+    w.header = false;
+    ReadOptions r;
+    r.has_header = false;
+    const auto back = read_text(csv_of(small_frame(), w), r);
+    EXPECT_EQ(back.columns(), (Names{"0", "1", "2"}));
+    EXPECT_EQ(back.dtypes(), small_frame().dtypes());
+}
+
+TEST(DisplayTest, TrailingSpacesInValuesAreKept) {
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(StrCol("s", std::vector{"x  "s, "  y"s}));
+    EXPECT_EQ(frame_of(std::move(cols)).to_string(), "     s\n0  x  \n1    y");
 }

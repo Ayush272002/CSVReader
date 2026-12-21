@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <set>
@@ -789,5 +791,163 @@ TEST(HousingEndToEndTest, DescribeMatchesReference) {
         for (std::size_t r = 0; r < 8; ++r)
             EXPECT_NEAR(*c[r], values[r], std::abs(values[r]) * 1e-12)
                 << name << " row " << r;
+    }
+}
+
+static std::string to_csv_ok(const DataFrame& df,
+                             const CSVReader::WriteOptions& opt = {}) {
+    auto text = df.to_csv_string(opt);
+    EXPECT_TRUE(text.has_value()) << (text ? "" : text.error().message);
+    return text ? *text : std::string{};
+}
+
+class RandomWriteTest : public ::testing::TestWithParam<std::uint32_t> {};
+
+TEST_P(RandomWriteTest, WriteThenReadGivesSameFrame) {
+    TableGenerator gen(GetParam());
+    const auto g = gen.make(80, true);
+    std::mt19937 pick(GetParam() * 7919u);
+    const std::array delimiters{',', ';', '\t', '|'};
+    const std::array endings{"\n"s, "\r\n"s, "\r"s};
+    const std::array nulls{""s, "NA"s, "null"s, "N/A"s};
+
+    CSVReader::WriteOptions w;
+    w.delimiter = delimiters[pick() % 4];
+    w.line_terminator = endings[pick() % 3];
+    w.null_text = nulls[pick() % 4];
+    w.header = pick() % 4 != 0;
+
+    ReadOptions r;
+    r.delimiter = w.delimiter;
+    r.has_header = w.header;
+    SCOPED_TRACE(::testing::Message()
+                 << "delimiter=" << static_cast<int>(w.delimiter)
+                 << " ending=" << w.line_terminator.size() << " null='"
+                 << w.null_text << "' header=" << w.header);
+
+    const auto& expected = g.expected;
+    if (expected.num_rows() == 0 && !w.header) {
+        EXPECT_EQ(to_csv_ok(expected, w), "");
+        return;
+    }
+    const auto text = to_csv_ok(expected, w);
+    const auto back = must_read_text(text, r);
+    if (w.header) {
+        EXPECT_TRUE(frames_equal(expected, back));
+    } else {
+        EXPECT_EQ(back.num_rows(), expected.num_rows());
+        EXPECT_EQ(back.dtypes(), expected.dtypes());
+    }
+    EXPECT_EQ(to_csv_ok(back, w), text);
+}
+
+TEST_P(RandomWriteTest, OverridesRestoreAllNullColumnTypes) {
+    TableGenerator gen(GetParam() + 100'000);
+    const auto g = gen.make(40, false);
+    std::vector<AnyColumn> cols;
+    for (const auto& name : g.expected.columns())
+        cols.push_back(*g.expected.column(name));
+    cols.emplace_back(
+        IntCol("all_null_int", std::vector<OptI>(g.expected.num_rows())));
+    cols.emplace_back(
+        BoolCol("all_null_bool", std::vector<OptB>(g.expected.num_rows())));
+    const DataFrame df(std::move(cols));
+
+    ReadOptions r;
+    for (std::size_t c = 0; c < df.num_columns(); ++c)
+        r.dtypes[df.columns()[c]] = df.dtypes()[c];
+    EXPECT_TRUE(frames_equal(df, must_read_text(to_csv_ok(df), r)));
+}
+
+TEST_P(RandomWriteTest, DisplayKeepsTableShape) {
+    TableGenerator gen(GetParam());
+    const auto df = gen.make(150, false).expected;
+    CSVReader::DisplayOptions opt;
+    opt.max_rows = 1 + GetParam() % 70;
+    opt.truncated_rows = GetParam() % 12;
+    opt.max_columns = GetParam() % 5;
+    opt.max_colwidth = GetParam() % 30;
+    const auto text = df.to_string(opt);
+    if (df.num_rows() == 0) {
+        EXPECT_EQ(text.rfind("Empty DataFrame", 0), 0u);
+        return;
+    }
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    while (true) {
+        const auto end = text.find('\n', start);
+        lines.push_back(text.substr(start, end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    const bool cut = lines.back().starts_with('[');
+    const auto table = cut ? lines.size() - 2 : lines.size();
+    const bool rows_cut =
+        opt.max_rows < df.num_rows() && opt.truncated_rows < df.num_rows();
+    EXPECT_EQ(table - 1, rows_cut ? opt.truncated_rows + 1 : df.num_rows());
+    const auto width = CSVReader::detail::utf8_width(lines[0]);
+    for (std::size_t i = 1; i < table; ++i)
+        EXPECT_EQ(CSVReader::detail::utf8_width(lines[i]), width)
+            << "line " << i;
+    if (cut)
+        EXPECT_EQ(lines.back(), std::format("[{} rows x {} columns]",
+                                            df.num_rows(), df.num_columns()));
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, RandomWriteTest,
+                         ::testing::Range<std::uint32_t>(1, 101));
+
+TEST(HousingEndToEndTest, FileRoundTrip) {
+    const auto df = must_read(dataFile("housing.csv"));
+    const TempCsv out("");
+    const auto written = df.to_csv(out.path());
+    ASSERT_TRUE(written.has_value()) << written.error().message;
+    EXPECT_TRUE(frames_equal(df, must_read(out.path())));
+
+    std::ifstream original(dataFile("housing.csv"), std::ios::binary);
+    std::ifstream copy(out.path(), std::ios::binary);
+    const std::string a((std::istreambuf_iterator<char>(original)), {});
+    const std::string b((std::istreambuf_iterator<char>(copy)), {});
+    EXPECT_EQ(a, b);
+}
+
+TEST(HousingEndToEndTest, DisplayAndInfo) {
+    const auto df = must_read(dataFile("housing.csv"));
+    const auto text = df.to_string();
+    EXPECT_EQ(std::ranges::count(text, '\n'), 13);
+    EXPECT_TRUE(text.ends_with("[545 rows x 13 columns]"));
+    const auto info = df.info();
+    EXPECT_NE(info.find("Rows: 545, Columns: 13"), std::string::npos);
+    EXPECT_NE(info.find("dtypes: int64(6), string(7)"), std::string::npos);
+    EXPECT_NE(info.find("12  furnishingstatus  545 non-null    string"),
+              std::string::npos);
+}
+
+TEST(WorkflowEndToEndTest, ReadFilterDescribeWriteRead) {
+    const auto df = must_read(dataFile("housing.csv"));
+    const auto picked = df.filter(col("bedrooms").cmp_ge(4))
+                            .select({"price", "area", "prefarea"});
+    ASSERT_TRUE(picked.has_value());
+    const auto summary = picked->describe();
+    const auto text = to_csv_ok(summary);
+    const auto back = must_read_text(text);
+    EXPECT_TRUE(frames_equal(summary, back));
+    EXPECT_EQ(column_of<double>(back, "price")[0],
+              OptD{static_cast<double>(picked->num_rows())});
+}
+
+TEST(WorkflowEndToEndTest, MessyFileSurvivesWriteAndRead) {
+    const std::string text =
+        "\xEF\xBB\xBF"
+        "id,name,notes,score\r\n"
+        "1,\"Smith, Anna\",\"Leads \"\"Core\"\" team\",1.5\r\n"
+        "2,Bob,\"Multi\r\nline\",NA\r\n"
+        "3,\"Chlo\xC3\xA9\",,2\r\n";
+    const auto df = must_read_text(text);
+    for (const std::string term : {"\n", "\r\n", "\r"}) {
+        CSVReader::WriteOptions w;
+        w.line_terminator = term;
+        EXPECT_TRUE(frames_equal(df, must_read_text(to_csv_ok(df, w))))
+            << term.size();
     }
 }
