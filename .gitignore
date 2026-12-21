@@ -1045,3 +1045,5 @@ dkms.conf
 *.uf2
 # Raspberry Pi Pico disassembler file
 *.dis
+##### Local CMake presets
+CMakeUserPresets.json

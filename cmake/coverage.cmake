@@ -1,0 +1,17 @@
+option(CSVREADER_COVERAGE "Instrument tests for code coverage" OFF)
+
+add_library(csvreader_coverage INTERFACE)
+add_library(csvreader::coverage ALIAS csvreader_coverage)
+
+if(CSVREADER_COVERAGE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(_csvreader_coverage_flags -fprofile-instr-generate -fcoverage-mapping)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(_csvreader_coverage_flags --coverage)
+    else()
+        message(FATAL_ERROR "CSVREADER_COVERAGE needs GCC or Clang")
+    endif()
+    target_compile_options(csvreader_coverage INTERFACE ${_csvreader_coverage_flags})
+    target_link_options(csvreader_coverage INTERFACE ${_csvreader_coverage_flags})
+    message(STATUS "csvreader: coverage instrumentation on")
+endif()

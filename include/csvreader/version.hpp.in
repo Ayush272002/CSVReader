@@ -1,0 +1,6 @@
+#pragma once
+
+#define CSVREADER_VERSION_MAJOR @csvreader_VERSION_MAJOR@
+#define CSVREADER_VERSION_MINOR @csvreader_VERSION_MINOR@
+#define CSVREADER_VERSION_PATCH @csvreader_VERSION_PATCH@
+#define CSVREADER_VERSION "@csvreader_VERSION@"

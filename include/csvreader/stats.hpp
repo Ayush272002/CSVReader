@@ -139,7 +139,9 @@ namespace CSVReader::stats {
             return total.to_int64();
         } else {
             double total = 0.0;
-            detail::for_each_value(r, [&total](const auto& v) { total += v; });
+            detail::for_each_value(r, [&total](const auto& v) {
+                total += static_cast<double>(v);
+            });
             return total;
         }
     }
@@ -178,11 +180,11 @@ namespace CSVReader::stats {
         if (v.empty()) return std::nullopt;
 
         const auto mid = v.size() / 2;
-        std::ranges::nth_element(v, v.begin() + mid);
+        const auto mid_it = v.begin() + static_cast<std::ptrdiff_t>(mid);
+        std::ranges::nth_element(v, mid_it);
         const double upper = v[mid];
         if (v.size() % 2 == 1) return upper;
-        const double lower =
-            *std::ranges::max_element(v.begin(), v.begin() + mid);
+        const double lower = *std::ranges::max_element(v.begin(), mid_it);
         return std::midpoint(lower, upper);
     }
 

@@ -1,49 +1,138 @@
-name: Build, Check & Run Tests
+name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
-
+  test:
+    name: ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, compiler: gcc, preset: debug }
+          - { os: ubuntu-latest, compiler: gcc, preset: release }
+          - { os: ubuntu-latest, compiler: clang, preset: debug }
+          - { os: ubuntu-latest, compiler: clang, preset: release }
+          - { os: macos-latest, compiler: apple-clang, preset: debug }
+          - { os: macos-latest, compiler: apple-clang, preset: release }
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake python3-pip
-
-      - name: Install CMake 4.2.0
-        uses: jwlawson/actions-setup-cmake@v2
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-cpp
         with:
-          cmake-version: '4.2.0'
+          compiler: ${{ matrix.compiler }}
+          cache-suffix: ${{ matrix.preset }}
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
 
-      - name: Verify CMake version
-        run: cmake --version
+  sanitizers:
+    name: ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        preset: [asan, ubsan]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-cpp
+        with:
+          compiler: ${{ matrix.compiler }}
+          cache-suffix: ${{ matrix.preset }}
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Install Conan
-        run: uv sync --no-dev
-
-      - name: Configure Conan
+  valgrind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-cpp
+        with:
+          compiler: gcc
+          cache-suffix: valgrind
+      - name: Install Valgrind
+        run: sudo apt-get install -y valgrind
+      - name: Build
         run: |
-          source .venv/bin/activate
-          conan profile detect
-          sed -i 's/compiler.cppstd=gnu17/compiler.cppstd=23/' ~/.conan2/profiles/default
-          conan profile show
+          cmake --preset valgrind
+          cmake --build --preset valgrind
+      - name: Test under Valgrind
+        run: |
+          valgrind \
+            --error-exitcode=1 \
+            --leak-check=full \
+            --show-leak-kinds=definite,indirect \
+            --errors-for-leak-kinds=definite,indirect \
+            --track-origins=yes \
+            ./cmake-build-valgrind/tests/csvreader_tests
 
-      - name: Make build script executable
-        run: chmod +x ./build.sh
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-cpp
+        with:
+          compiler: clang
+          cache-suffix: coverage
+      - name: Configure, build and test
+        run: cmake --workflow --preset coverage
+      - name: Report and enforce coverage
+        run: |
+          build=cmake-build-coverage
+          llvm-profdata-21 merge -sparse "$build"/profraw/*.profraw -o "$build/csvreader.profdata"
+          ignore='(tests/|examples/|gtest|\.conan2|cmake-build)'
+          llvm-cov-21 report "$build/tests/csvreader_tests" \
+            -instr-profile="$build/csvreader.profdata" -ignore-filename-regex="$ignore"
+          llvm-cov-21 export "$build/tests/csvreader_tests" \
+            -instr-profile="$build/csvreader.profdata" -ignore-filename-regex="$ignore" \
+            -summary-only > "$build/coverage.json"
+          python3 - "$build/coverage.json" <<'PY'
+          import json, sys
+          totals = json.load(open(sys.argv[1]))["data"][0]["totals"]
+          lines, branches = totals["lines"]["percent"], totals["branches"]["percent"]
+          print(f"lines {lines:.2f}%  branches {branches:.2f}%")
+          sys.exit(0 if lines >= 95 and branches >= 90 else 1)
+          PY
 
-      - name: Build and run tests
-        run: ./build.sh test
+  package:
+    name: install / find_package / FetchContent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-cpp
+        with:
+          compiler: gcc
+          cache-suffix: release
+      - name: Build and install
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+          cmake --install cmake-build-release --prefix "$RUNNER_TEMP/csvreader"
+      - name: Consume with find_package
+        run: |
+          cmake -S tests/package -B consumer -G Ninja -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/csvreader"
+          cmake --build consumer
+          ./consumer/consumer tests/data/housing.csv
+      - name: Consume with FetchContent (no Conan)
+        run: |
+          cmake -S tests/package -B consumer-fc -G Ninja -DCSVREADER_CONSUMER_FETCHCONTENT=ON
+          cmake --build consumer-fc
+          ./consumer-fc/consumer tests/data/housing.csv
+
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uvx prek run --all-files --show-diff-on-failure
