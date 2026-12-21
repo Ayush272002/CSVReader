@@ -741,3 +741,158 @@ TEST(StatsQuantileTest, OnlyNumeric) {
     static_assert(!CanQuantile<StrCol>);
     static_assert(!CanQuantile<BoolCol>);
 }
+
+TEST(StatsInt128SumTest, SmallValues) {
+    CSVReader::stats::detail::Int128Sum s;
+    s.add(5);
+    s.add(-7);
+    s.add(std::uint8_t{200});
+    EXPECT_TRUE(s.fits_int64());
+    EXPECT_EQ(s.to_int64(), 198);
+    EXPECT_EQ(s.to_double(), 198.0);
+}
+
+TEST(StatsInt128SumTest, GoesPastInt64AndComesBack) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    CSVReader::stats::detail::Int128Sum s;
+    s.add(hi);
+    s.add(hi);
+    EXPECT_FALSE(s.fits_int64());
+    EXPECT_DOUBLE_EQ(s.to_double(), 2.0 * static_cast<double>(hi));
+    s.add(-hi);
+    EXPECT_TRUE(s.fits_int64());
+    EXPECT_EQ(s.to_int64(), hi);
+}
+
+TEST(StatsInt128SumTest, NegativeBeyondInt64) {
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    CSVReader::stats::detail::Int128Sum s;
+    s.add(lo);
+    s.add(lo);
+    s.add(lo);
+    EXPECT_FALSE(s.fits_int64());
+    EXPECT_DOUBLE_EQ(s.to_double(), 3.0 * static_cast<double>(lo));
+}
+
+TEST(StatsInt128SumTest, UnsignedMax) {
+    constexpr auto big = std::numeric_limits<std::uint64_t>::max();
+    CSVReader::stats::detail::Int128Sum s;
+    s.add(big);
+    EXPECT_FALSE(s.fits_int64());
+    s.add(big);
+    EXPECT_DOUBLE_EQ(s.to_double(), 2.0 * static_cast<double>(big));
+}
+
+TEST(StatsInt128SumTest, ExactlyAtLimits) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    CSVReader::stats::detail::Int128Sum a;
+    a.add(hi);
+    EXPECT_TRUE(a.fits_int64());
+    a.add(1);
+    EXPECT_FALSE(a.fits_int64());
+    CSVReader::stats::detail::Int128Sum b;
+    b.add(lo);
+    EXPECT_TRUE(b.fits_int64());
+    EXPECT_EQ(b.to_int64(), lo);
+    b.add(-1);
+    EXPECT_FALSE(b.fits_int64());
+}
+
+TEST(StatsInt128SumTest, UsableAtCompileTime) {
+    constexpr auto total = [] {
+        CSVReader::stats::detail::Int128Sum s;
+        s.add(std::numeric_limits<std::int64_t>::max());
+        s.add(1);
+        s.add(-2);
+        return s.to_int64();
+    }();
+    static_assert(total == std::numeric_limits<std::int64_t>::max() - 1);
+}
+
+TEST(StatsOverflowTest, SumIsOrderIndependent) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{hi, 1, -1}), hi);
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{1, hi, -1}), hi);
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{lo, -1, 1}), lo);
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{hi, hi, -hi, -hi}), 0);
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{hi, hi, lo, lo}), -2);
+    EXPECT_EQ(stats::sum(std::vector<std::int64_t>{hi, hi, -hi}), hi);
+}
+
+TEST(StatsOverflowTest, EveryOrderGivesTheSameOutcome) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    const std::vector<std::vector<std::int64_t>> cases{
+        {hi, 1, -1, 5},      {lo, -1, 1, -5},     {hi, hi, lo, lo, 3},
+        {hi, hi, lo, 7, -9}, {lo, lo, hi, -1, 2}, {hi, 1, 1, -1, -1},
+        {hi, hi, hi, 1, 1},
+    };
+    for (auto v : cases) {
+        std::ranges::sort(v);
+        std::optional<std::int64_t> first;
+        bool first_threw = false;
+        bool seeded = false;
+        do {
+            std::optional<std::int64_t> got;
+            bool threw = false;
+            try {
+                got = stats::sum(v);
+            } catch (const std::overflow_error&) {
+                threw = true;
+            }
+            if (!seeded) {
+                first = got;
+                first_threw = threw;
+                seeded = true;
+            }
+            EXPECT_EQ(threw, first_threw);
+            EXPECT_EQ(got, first);
+        } while (std::ranges::next_permutation(v).found);
+    }
+}
+
+#ifdef __SIZEOF_INT128__
+TEST(StatsOverflowTest, MatchesBuiltinInt128OnRandomExtremes) {
+    std::mt19937_64 gen(2024);
+    const std::array<std::int64_t, 6> pool{
+        std::numeric_limits<std::int64_t>::max(),
+        std::numeric_limits<std::int64_t>::min(),
+        std::numeric_limits<std::int64_t>::max() / 2,
+        -(std::numeric_limits<std::int64_t>::max() / 2),
+        1,
+        -1};
+    for (int round = 0; round < 3000; ++round) {
+        std::vector<std::int64_t> v(1 + gen() % 9);
+        for (auto& x : v) x = pool[gen() % pool.size()];
+        __int128 exact = 0;
+        for (const auto x : v) exact += x;
+        const bool fits = exact >= std::numeric_limits<std::int64_t>::min() &&
+                          exact <= std::numeric_limits<std::int64_t>::max();
+        if (fits)
+            EXPECT_EQ(stats::sum(v), static_cast<std::int64_t>(exact));
+        else
+            EXPECT_THROW((void)stats::sum(v), std::overflow_error);
+        EXPECT_DOUBLE_EQ(*stats::mean(v), static_cast<double>(exact) /
+                                              static_cast<double>(v.size()));
+    }
+}
+#endif
+
+TEST(StatsOverflowTest, MeanIsExactUntilTheFinalDivision) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    EXPECT_EQ(stats::mean(std::vector<std::int64_t>{hi, hi, -hi, -hi}),
+              OptD{0.0});
+    EXPECT_EQ(stats::mean(std::vector<std::int64_t>{hi, 1, -1, -hi}),
+              OptD{0.0});
+    EXPECT_DOUBLE_EQ(*stats::mean(std::vector<std::int64_t>{hi, hi, hi}),
+                     static_cast<double>(hi));
+}
+
+TEST(StatsOverflowTest, ColumnSumIsOrderIndependent) {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    const IntCol c("x", std::vector<OptI>{hi, std::nullopt, 1, -1});
+    EXPECT_EQ(c.sum(), hi);
+    EXPECT_EQ(stats::sum(c), hi);
+}

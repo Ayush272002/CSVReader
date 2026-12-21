@@ -694,3 +694,50 @@ TEST(ColumnTakeTest, OriginalUnchanged) {
     (void)c.take(rows);
     EXPECT_EQ(c.size(), 2u);
 }
+
+template <typename C>
+concept ValuesOnRvalue = requires { std::declval<C>().values(); };
+
+template <typename C>
+concept DataOnConstRvalue = requires { std::declval<const C&&>().data(); };
+
+TEST(ColumnTemporaryTest, DataOfTemporaryIsMovedOut) {
+    static_assert(std::is_same_v<decltype(IntCol("x").data()),
+                                 std::vector<std::int64_t>>);
+    static_assert(std::is_same_v<decltype(std::declval<const IntCol&>().data()),
+                                 std::span<const std::int64_t>>);
+    const auto values = IntCol("x", std::vector<std::int64_t>{4, 5}).data();
+    EXPECT_EQ(values, (std::vector<std::int64_t>{4, 5}));
+}
+
+TEST(ColumnTemporaryTest, BoolDataOfTemporaryIsBytes) {
+    const auto bytes = BoolCol("b", std::vector{true, false}).data();
+    EXPECT_EQ(bytes, (std::vector<std::uint8_t>{1, 0}));
+}
+
+TEST(ColumnTemporaryTest, NameOfTemporaryIsMovedOut) {
+    static_assert(std::is_same_v<decltype(IntCol("x").name()), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const IntCol&>().name()),
+                                 const std::string&>);
+    const std::string name = StrCol(std::string(100, 'n')).name();
+    EXPECT_EQ(name, std::string(100, 'n'));
+}
+
+TEST(ColumnTemporaryTest, ValuesViewOnlyOnLvalues) {
+    static_assert(!ValuesOnRvalue<IntCol>);
+    static_assert(!ValuesOnRvalue<const IntCol>);
+    static_assert(ValuesOnRvalue<IntCol&>);
+    static_assert(ValuesOnRvalue<const IntCol&>);
+}
+
+TEST(ColumnTemporaryTest, ConstRvalueAccessIsDeleted) {
+    static_assert(!DataOnConstRvalue<IntCol>);
+    static_assert(!DataOnConstRvalue<StrCol>);
+}
+
+TEST(ColumnTemporaryTest, StatsStillWorkOnTemporaries) {
+    EXPECT_EQ(IntCol("x", std::vector<std::int64_t>{1, 2, 3}).sum(), 6);
+    EXPECT_EQ(DblCol("x", std::vector{1.0, 3.0}).mean(), std::optional{2.0});
+    EXPECT_EQ(CSVReader::stats::median(DblCol("x", std::vector{1.0, 3.0})),
+              std::optional{2.0});
+}

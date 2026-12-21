@@ -70,7 +70,14 @@ namespace CSVReader {
 
         [[nodiscard]] std::size_t size() const noexcept { return data_.size(); }
         [[nodiscard]] bool empty() const noexcept { return data_.empty(); }
-        [[nodiscard]] const std::string& name() const noexcept { return name_; }
+        /// @brief The name. On a temporary Column it is moved out instead.
+        [[nodiscard]] const std::string& name() const& noexcept {
+            return name_;
+        }
+        [[nodiscard]] std::string name() && noexcept {
+            return std::move(name_);
+        }
+        const std::string& name() const&& = delete;
 
         [[nodiscard]] bool is_null(const std::size_t i) const noexcept {
             return i >= size() || valid_[i] == 0;
@@ -89,11 +96,22 @@ namespace CSVReader {
             return T(data_[i]);
         }
 
-        [[nodiscard]] std::span<const storage_type> data() const noexcept {
+        /**
+         * @brief The values as one contiguous buffer (null slots hold
+         * storage_type{}). On a temporary Column the buffer is moved out
+         * instead, so nothing can point into a destroyed column.
+         */
+        [[nodiscard]] std::span<const storage_type> data() const& noexcept {
             return data_;
         }
+        [[nodiscard]] std::vector<storage_type> data() && noexcept {
+            return std::move(data_);
+        }
+        std::span<const storage_type> data() const&& = delete;
 
-        [[nodiscard]] auto values() const {
+        /// @brief Lazy view of the non-null values. Not available on a
+        /// temporary Column, because the view would outlive it.
+        [[nodiscard]] auto values() const& {
             return std::views::iota(std::size_t{0}, size()) |
                    std::views::filter(
                        [this](const std::size_t i) { return valid_[i] != 0; }) |
@@ -105,6 +123,8 @@ namespace CSVReader {
                                return (data_[i]);
                        });
         }
+        void values() && = delete;
+        void values() const&& = delete;
 
         /// @throws std::overflow_error if an int64 sum overflows.
         [[nodiscard]] T sum() const

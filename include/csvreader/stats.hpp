@@ -67,23 +67,52 @@ namespace CSVReader::stats {
         }
 
         /**
-         * @brief Add v to acc unless the result would not fit in int64.
-         * @return false (acc unchanged) on overflow.
+         * @brief Exact 128-bit two's-complement integer accumulator built
+         * from two uint64 words, so it works on every compiler (no __int128).
+         * Sums of int64 / uint64 values cannot overflow it in practice
+         * (that would take 2^64 additions).
          */
-        template <std::integral V>
-        [[nodiscard]] constexpr bool checked_add(std::int64_t& acc,
-                                                 const V v) noexcept {
-            constexpr auto hi = std::numeric_limits<std::int64_t>::max();
-            constexpr auto lo = std::numeric_limits<std::int64_t>::min();
-            if constexpr (std::is_unsigned_v<V> &&
-                          sizeof(V) >= sizeof(std::int64_t)) {
-                if (v > static_cast<V>(hi)) return false;
+        class Int128Sum {
+        public:
+            template <std::integral V>
+            constexpr void add(const V v) noexcept {
+                const auto old = lo_;
+                if constexpr (std::is_signed_v<V>) {
+                    const auto x = static_cast<std::int64_t>(v);
+                    lo_ += static_cast<std::uint64_t>(x);
+                    hi_ += (x < 0 ? ~std::uint64_t{0} : 0) + (lo_ < old);
+                } else {
+                    lo_ += static_cast<std::uint64_t>(v);
+                    hi_ += (lo_ < old);
+                }
             }
-            const auto x = static_cast<std::int64_t>(v);
-            if (x > 0 ? acc > hi - x : acc < lo - x) return false;
-            acc += x;
-            return true;
-        }
+
+            /// @brief True if the total fits in int64.
+            [[nodiscard]] constexpr bool fits_int64() const noexcept {
+                return hi_ == ((lo_ >> 63) != 0 ? ~std::uint64_t{0} : 0);
+            }
+
+            /// @brief The total; only meaningful when fits_int64().
+            [[nodiscard]] constexpr std::int64_t to_int64() const noexcept {
+                return static_cast<std::int64_t>(lo_);
+            }
+
+            /// @brief The total, rounded to the nearest double.
+            [[nodiscard]] constexpr double to_double() const noexcept {
+                constexpr double two64 = 18446744073709551616.0;
+                if ((hi_ >> 63) == 0)
+                    return static_cast<double>(hi_) * two64 +
+                           static_cast<double>(lo_);
+                const auto nlo = ~lo_ + 1;
+                const auto nhi = ~hi_ + (nlo == 0 ? 1 : 0);
+                return -(static_cast<double>(nhi) * two64 +
+                         static_cast<double>(nlo));
+            }
+
+        private:
+            std::uint64_t lo_ = 0;
+            std::uint64_t hi_ = 0;
+        };
     }  // namespace detail
 
     template <std::ranges::input_range R>
@@ -94,45 +123,43 @@ namespace CSVReader::stats {
     }
 
     /**
-     * @brief Sum of the non-null values. Integers add up in int64, floating
-     * point in double.
-     * @throws std::overflow_error if an integer sum does not fit in int64.
+     * @brief Sum of the non-null values. Integers are added exactly (in 128
+     * bits, so the order of values does not matter) and returned as int64;
+     * floating point is added in double.
+     * @throws std::overflow_error if an integer total does not fit in int64.
      */
     template <NumericRange R>
     [[nodiscard]] constexpr sum_t<value_t<R>> sum(R&& r) {
-        sum_t<value_t<R>> total{};
-        detail::for_each_value(r, [&total](const auto& v) {
-            if constexpr (std::is_integral_v<value_t<R>>) {
-                if (!detail::checked_add(total, v))
-                    throw std::overflow_error("stats::sum: int64 overflow");
-            } else {
-                total += v;
-            }
-        });
-        return total;
+        if constexpr (std::is_integral_v<value_t<R>>) {
+            detail::Int128Sum total;
+            detail::for_each_value(r,
+                                   [&total](const auto& v) { total.add(v); });
+            if (!total.fits_int64())
+                throw std::overflow_error("stats::sum: int64 overflow");
+            return total.to_int64();
+        } else {
+            double total = 0.0;
+            detail::for_each_value(r, [&total](const auto& v) { total += v; });
+            return total;
+        }
     }
 
     /**
-     * @brief Mean of the non-null values. Integers add up exactly in int64
-     * and switch to double if the sum would overflow, so this never throws.
+     * @brief Mean of the non-null values. Integers are added exactly in 128
+     * bits and divided once at the end, so this never throws and does not
+     * depend on the order of values.
      */
     template <NumericRange R>
     [[nodiscard]] std::optional<double> mean(R&& r) {
         std::size_t n = 0;
         double total = 0.0;
         if constexpr (std::is_integral_v<value_t<R>>) {
-            std::int64_t exact = 0;
-            bool overflowed = false;
+            detail::Int128Sum exact;
             detail::for_each_value(r, [&](const auto& v) {
+                exact.add(v);
                 ++n;
-                if (!overflowed) {
-                    if (detail::checked_add(exact, v)) return;
-                    overflowed = true;
-                    total = static_cast<double>(exact);
-                }
-                total += static_cast<double>(v);
             });
-            if (!overflowed) total = static_cast<double>(exact);
+            total = exact.to_double();
         } else {
             detail::for_each_value(r, [&](const auto& v) {
                 total += static_cast<double>(v);

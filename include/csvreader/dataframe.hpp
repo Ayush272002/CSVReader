@@ -300,10 +300,15 @@ namespace CSVReader {
             return rows_ == 0 || columns_.empty();
         }
 
-        /// @brief Column names, in order.
-        [[nodiscard]] const std::vector<std::string>& columns() const noexcept {
+        /// @brief Column names, in order (moved out of a temporary frame).
+        [[nodiscard]] const std::vector<std::string>& columns()
+            const& noexcept {
             return names_;
         }
+        [[nodiscard]] std::vector<std::string> columns() && noexcept {
+            return std::move(names_);
+        }
+        const std::vector<std::string>& columns() const&& = delete;
 
         /// @brief Column types, in order.
         [[nodiscard]] std::vector<DType> dtypes() const {
@@ -317,19 +322,45 @@ namespace CSVReader {
             return index_.contains(name);
         }
 
-        /// @brief Column by name, or nullptr.
+        /**
+         * @brief Column by name, or nullptr.
+         * On a temporary DataFrame (e.g. df.describe().column("x")) the column
+         * is moved out and returned as an optional instead, so no pointer into
+         * the destroyed frame can be kept.
+         */
         [[nodiscard]] const AnyColumn* column(
-            const std::string_view name) const {
+            const std::string_view name) const& {
             const auto it = index_.find(name);
             return it == index_.end() ? nullptr : &columns_[it->second];
         }
+        [[nodiscard]] std::optional<AnyColumn> column(
+            const std::string_view name) && {
+            const auto it = index_.find(name);
+            if (it == index_.end()) return std::nullopt;
+            return std::move(columns_[it->second]);
+        }
+        const AnyColumn* column(std::string_view name) const&& = delete;
 
         /// @brief Typed column by name; nullptr if missing or of another type.
         template <ColumnType T>
-        [[nodiscard]] const Column<T>* get(const std::string_view name) const {
+        [[nodiscard]] const Column<T>* get(const std::string_view name) const& {
             const auto* c = column(name);
             return c ? std::get_if<Column<T>>(c) : nullptr;
         }
+
+        /// @brief On a temporary DataFrame: the column moved out, or nullopt.
+        template <ColumnType T>
+        [[nodiscard]] std::optional<Column<T>> get(
+            const std::string_view name) && {
+            const auto it = index_.find(name);
+            if (it == index_.end()) return std::nullopt;
+            auto* c = std::get_if<Column<T>>(&columns_[it->second]);
+            if (c == nullptr) return std::nullopt;
+            return std::move(*c);
+        }
+
+        template <ColumnType T>
+        const Column<T>* get(std::string_view name) const&& = delete;
 
         /// @brief First n rows (all rows if n is larger).
         [[nodiscard]] DataFrame head(const std::size_t n = 5) const {
