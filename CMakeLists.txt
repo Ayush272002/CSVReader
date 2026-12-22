@@ -15,6 +15,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(CSVREADER_BUILD_TESTS "Build the csvreader tests" ${PROJECT_IS_TOP_LEVEL})
 option(CSVREADER_BUILD_EXAMPLES "Build the csvreader examples" ${PROJECT_IS_TOP_LEVEL})
+option(CSVREADER_BUILD_BENCHMARKS "Build the benchmarks against other CSV libraries" OFF)
 option(CSVREADER_HEADER_CHECK "Compile every public header on its own" ${PROJECT_IS_TOP_LEVEL})
 option(CSVREADER_INSTALL "Generate the csvreader install target" ${PROJECT_IS_TOP_LEVEL})
 
@@ -59,6 +60,10 @@ endif()
 
 if(CSVREADER_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(CSVREADER_BUILD_BENCHMARKS)
+    add_subdirectory(benchmark)
 endif()
 
 if(CSVREADER_INSTALL)
