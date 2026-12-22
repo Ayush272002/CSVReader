@@ -14,6 +14,8 @@ class CSVReaderConan(ConanFile):
     topics = ("csv", "dataframe", "parser", "header-only", "cpp23")
     package_type = "header-library"
     settings = "os", "compiler", "build_type", "arch"
+    options = {"with_benchmarks": [True, False]}
+    default_options = {"with_benchmarks": False}
     no_copy_source = True
     exports_sources = (
         "VERSION",
@@ -27,6 +29,12 @@ class CSVReaderConan(ConanFile):
 
     def build_requirements(self):
         self.test_requires("gtest/1.17.0")
+        if self.options.with_benchmarks:
+            self.test_requires("benchmark/1.10.0")
+            self.test_requires("rapidcsv/8.84")
+            self.test_requires("vincentlaucsb-csv-parser/5.3.0")
+            self.test_requires("fast-cpp-csv-parser/cci.20240102")
+            self.test_requires("dataframe/4.2.0")
 
     def validate(self):
         check_min_cppstd(self, 23)

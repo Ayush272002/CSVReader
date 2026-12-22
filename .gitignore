@@ -1047,3 +1047,7 @@ dkms.conf
 *.dis
 ##### Local CMake presets
 CMakeUserPresets.json
+
+##### Benchmark data and results
+benchmark/data/
+benchmark/results/
