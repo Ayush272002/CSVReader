@@ -3,7 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    paths: &code
+      - "include/**"
+      - "tests/**"
+      - "examples/**"
+      - "benchmark/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "conanfile.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
+      - "VERSION"
+      - "LICENSE"
+      - ".github/workflows/ci.yml"
+      - ".github/actions/**"
   pull_request:
+    paths: *code
   workflow_dispatch:
 
 concurrency:
@@ -127,10 +144,3 @@ jobs:
           cmake -S tests/package -B consumer-fc -G Ninja -DCSVREADER_CONSUMER_FETCHCONTENT=ON
           cmake --build consumer-fc
           ./consumer-fc/consumer tests/data/housing.csv
-
-  format:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uvx prek run --all-files --show-diff-on-failure
