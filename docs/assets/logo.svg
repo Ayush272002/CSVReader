@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="csvreader">
+  <defs>
+    <linearGradient id="column" x1="0" y1="14" x2="0" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#16161e" stroke="#34d399" stroke-width="3"/>
+  <rect x="11" y="13" width="42" height="7" rx="2" fill="#3f3f46"/>
+  <g fill="#2a2a33">
+    <rect x="11" y="24" width="12" height="6" rx="1.5"/>
+    <rect x="41" y="24" width="12" height="6" rx="1.5"/>
+    <rect x="11" y="34" width="12" height="6" rx="1.5"/>
+    <rect x="41" y="34" width="12" height="6" rx="1.5"/>
+    <rect x="11" y="44" width="12" height="6" rx="1.5"/>
+    <rect x="41" y="44" width="12" height="6" rx="1.5"/>
+  </g>
+  <rect x="26" y="24" width="12" height="26" rx="2" fill="url(#column)"/>
+</svg>

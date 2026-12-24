@@ -31,3 +31,7 @@ install(FILES
     "${PROJECT_BINARY_DIR}/csvreaderConfigVersion.cmake"
     DESTINATION "${CSVREADER_INSTALL_CMAKEDIR}"
 )
+
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/csvreader"
+)

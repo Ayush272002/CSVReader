@@ -1,0 +1,76 @@
+.md-typeset .ref-meta {
+  margin: 0 0 0.6rem;
+}
+
+.md-typeset .ref-meta a {
+  display: inline-block;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 1rem;
+  font-family: var(--md-code-font-family);
+  font-size: 0.65rem;
+  text-decoration: none;
+  color: var(--md-default-fg-color--light);
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.md-typeset .ref-meta a:hover {
+  border-color: var(--md-accent-fg-color);
+  color: var(--md-accent-fg-color);
+}
+
+.md-typeset .ref-section > h2 {
+  margin-top: 2.8rem;
+}
+
+.md-typeset .ref-section:first-of-type > h2 {
+  margin-top: 1.6rem;
+}
+
+.md-typeset .ref-section dl {
+  margin: 1rem 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.md-typeset .ref-section dt {
+  margin: 0;
+  padding: 0.7rem 0 0.25rem;
+  border-top: 1px solid var(--hairline);
+  font-family: var(--md-code-font-family);
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--md-default-fg-color);
+  overflow-x: auto;
+}
+
+.md-typeset .ref-section dt code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  white-space: pre-wrap;
+}
+
+.md-typeset .ref-section dt strong {
+  font-weight: 600;
+}
+
+.md-typeset .ref-section dd {
+  margin: 0;
+  padding: 0 0 0.7rem 1.2rem;
+  color: var(--md-default-fg-color--light);
+}
+
+.md-typeset .ref-section dd p {
+  margin: 0.2rem 0;
+}
+
+.md-typeset .ref-section dd code {
+  color: var(--md-default-fg-color);
+}
+
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .ref-section dd {
+    padding-left: 0;
+  }
+}

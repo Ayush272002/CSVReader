@@ -1051,3 +1051,6 @@ CMakeUserPresets.json
 ##### Benchmark data and results
 benchmark/data/
 benchmark/results/
+
+# MkDocs
+site/
