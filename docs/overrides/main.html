@@ -9,6 +9,28 @@
 {% endblock %}
 
 {% block extrahead %}
+  <script>
+    (function () {
+      var palette = null;
+      try { palette = __md_get("__palette"); } catch (e) {}
+      var color = palette && palette.color;
+      var dark = color && color.scheme && color.media !== "(prefers-color-scheme)"
+        ? color.scheme === "slate"
+        : matchMedia("(prefers-color-scheme: dark)").matches;
+      var scheme = dark ? "slate" : "default";
+      var root = document.documentElement;
+      root.setAttribute("data-early-scheme", scheme);
+      new MutationObserver(function (_, observer) {
+        if (!document.body) return;
+        document.body.setAttribute("data-md-color-scheme", scheme);
+        root.removeAttribute("data-early-scheme");
+        observer.disconnect();
+      }).observe(root, { childList: true });
+    })();
+  </script>
+  <style>
+    html[data-early-scheme="slate"] { color-scheme: dark; background-color: #0c0c0e; }
+  </style>
   {% if page.meta and page.meta.description %}
     {% set description = page.meta.description %}
   {% else %}
