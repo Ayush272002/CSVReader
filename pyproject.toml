@@ -3,14 +3,31 @@ name = "csvreader"
 version = "0.1.0"
 description = "Fast, type-safe CSV reader and columnar DataFrame for C++23"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Ayush Acharjya" }
+]
+keywords = ["csv", "dataframe", "parser", "header-only", "cpp23"]
 requires-python = ">=3.13"
 dependencies = [
     "conan>=2.28.1",
 ]
 
+[project.urls]
+Homepage = "https://csvreader.ayushacharjya.com/"
+Documentation = "https://csvreader.ayushacharjya.com/"
+Repository = "https://github.com/Ayush272002/CSVReader"
+Issues = "https://github.com/Ayush272002/CSVReader/issues"
+Releases = "https://github.com/Ayush272002/CSVReader/releases"
+
 [dependency-groups]
 dev = [
     "prek>=0.6.2",
+]
+docs = [
+    "mkdocs>=1.6.1,<2",
+    "mkdocs-material>=9.7.7",
 ]
 
 [tool.uv]

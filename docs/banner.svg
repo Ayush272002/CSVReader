@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="180" viewBox="0 0 760 180" role="img" aria-label="csvreader">
+  <defs>
+    <linearGradient id="column" x1="0" y1="0" x2="0" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="758" height="178" rx="14" fill="#16161e" stroke="#34d399" stroke-width="2"/>
+
+  <g transform="translate(20 20)">
+    <rect width="360" height="140" rx="8" fill="#16161e" stroke="#6e6e6e" stroke-width="1.5"/>
+    <rect x="168" y="40" width="96" height="94" rx="5" fill="url(#column)">
+      <animate attributeName="opacity" values="1;0.75;1" dur="2.4s" repeatCount="indefinite"/>
+    </rect>
+    <rect x="0" y="0" width="360" height="140" rx="8" fill="none"/>
+    <line x1="12" y1="36" x2="348" y2="36" stroke="#3f3f46" stroke-width="1"/>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
+      <text x="52" y="28" text-anchor="end" fill="#a1a1aa" font-weight="600">id</text>
+      <text x="154" y="28" text-anchor="end" fill="#a1a1aa" font-weight="600">symbol</text>
+      <text x="256" y="28" text-anchor="end" fill="#a1a1aa" font-weight="600">price</text>
+      <text x="332" y="28" text-anchor="end" fill="#a1a1aa" font-weight="600">qty</text>
+      <text x="52" y="53" text-anchor="end" fill="#d4d4d8">1</text>
+      <text x="154" y="53" text-anchor="end" fill="#d4d4d8">AAPL</text>
+      <text x="256" y="53" text-anchor="end" fill="#0c0c0e" font-weight="600">189.5</text>
+      <text x="332" y="53" text-anchor="end" fill="#d4d4d8">100</text>
+      <text x="52" y="78" text-anchor="end" fill="#d4d4d8">2</text>
+      <text x="154" y="78" text-anchor="end" fill="#d4d4d8">MSFT</text>
+      <text x="256" y="78" text-anchor="end" fill="#0c0c0e" font-weight="600">415.25</text>
+      <text x="332" y="78" text-anchor="end" fill="#d4d4d8">50</text>
+      <text x="52" y="103" text-anchor="end" fill="#d4d4d8">3</text>
+      <text x="154" y="103" text-anchor="end" fill="#d4d4d8">AAPL</text>
+      <text x="256" y="103" text-anchor="end" fill="#6e6e6e" font-weight="600">NA</text>
+      <text x="332" y="103" text-anchor="end" fill="#d4d4d8">200</text>
+      <text x="52" y="128" text-anchor="end" fill="#d4d4d8">4</text>
+      <text x="154" y="128" text-anchor="end" fill="#d4d4d8">NVDA</text>
+      <text x="256" y="128" text-anchor="end" fill="#0c0c0e" font-weight="600">875.1</text>
+      <text x="332" y="128" text-anchor="end" fill="#d4d4d8">10</text>
+    </g>
+  </g>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="414" y="76" font-size="34" font-weight="700" fill="#e6e6e6">csvreader</text>
+    <text x="414" y="108" font-size="15" fill="#8a8a8a">typed CSV DataFrames for C++23</text>
+    <text x="414" y="134" font-size="13" fill="#6e6e6e">header-only · columnar · fast</text>
+  </g>
+</svg>

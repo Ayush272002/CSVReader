@@ -49,3 +49,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "v${{ steps.bump.outputs.version }}" --generate-notes --verify-tag
+
+  docs:
+    needs: release
+    permissions:
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

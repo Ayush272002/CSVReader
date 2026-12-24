@@ -9,8 +9,10 @@ from conan.tools.files import copy, load
 class CSVReaderConan(ConanFile):
     name = "csvreader"
     description = "Fast, type-safe CSV reader and columnar DataFrame for C++23."
+    license = "Apache-2.0"
+    author = "Ayush Acharjya"
     url = "https://github.com/Ayush272002/CSVReader"
-    homepage = "https://github.com/Ayush272002/CSVReader"
+    homepage = "https://csvreader.ayushacharjya.com/"
     topics = ("csv", "dataframe", "parser", "header-only", "cpp23")
     package_type = "header-library"
     settings = "os", "compiler", "build_type", "arch"
@@ -19,6 +21,7 @@ class CSVReaderConan(ConanFile):
     no_copy_source = True
     exports_sources = (
         "VERSION",
+        "LICENSE",
         "CMakeLists.txt",
         "cmake/*",
         "include/*",
