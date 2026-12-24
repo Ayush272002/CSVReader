@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -39,6 +40,7 @@ using StrCol = Column<std::string>;
 using OptI = std::optional<std::int64_t>;
 using OptD = std::optional<double>;
 using OptS = std::optional<std::string>;
+using OptB = std::optional<bool>;
 using Names = std::vector<std::string>;
 using Shape = std::pair<std::size_t, std::size_t>;
 
@@ -1511,4 +1513,165 @@ TEST(DataFrameTemporaryTest, MovedOutColumnCanBuildANewFrame) {
     cols.push_back(std::move(*id));
     const DataFrame df(std::move(cols));
     EXPECT_EQ(df.shape(), (Shape{6, 1}));
+}
+
+static ::testing::AssertionResult fast_filter_matches_rows(
+    const DataFrame& df, const CSVReader::RowPredicate& predicate) {
+    if (!predicate.is_structured())
+        return ::testing::AssertionFailure() << "predicate is not structured";
+    const auto fast = df.filter(predicate);
+    const auto slow = df.filter(
+        [predicate](const CSVReader::RowView& rv) { return predicate(rv); });
+    if (fast.shape() != slow.shape())
+        return ::testing::AssertionFailure()
+               << "fast kept " << fast.num_rows() << " rows, row path kept "
+               << slow.num_rows();
+    if (csv_of(fast) != csv_of(slow))
+        return ::testing::AssertionFailure() << "kept different rows";
+    return ::testing::AssertionSuccess();
+}
+
+static DataFrame tricky_frame() {
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    constexpr auto inf = std::numeric_limits<double>::infinity();
+    constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
+    std::vector<AnyColumn> cols;
+    cols.emplace_back(IntCol(
+        "i", std::vector<OptI>{0, -1, 1, 127, 128, 255, 256, -128, -129, 65535,
+                               65536, hi, lo, 42, std::nullopt, 7}));
+    cols.emplace_back(DblCol(
+        "d",
+        std::vector<OptD>{0.0, -0.0, 0.5, 1.0, -2.0, 1e300, -1e-300, inf, -inf,
+                          nan, 0.1, 3.0, std::nullopt, 42.0, 1e20, 7.25}));
+    cols.emplace_back(
+        BoolCol("b", std::vector<OptB>{true, false, true, std::nullopt, false,
+                                       true, false, true, false, true, false,
+                                       true, false, true, false, true}));
+    cols.emplace_back(StrCol(
+        "s",
+        std::vector<OptS>{"0"s, "-1"s, " 1"s, "abc"s, ""s, "128"s, "1.5"s,
+                          "true"s, "42"s, "9223372036854775808"s, std::nullopt,
+                          "7"s, "1e3"s, "-0"s, "x y"s, "inf"s}));
+    return DataFrame(std::move(cols));
+}
+
+template <typename V>
+static void expect_all_ops_match(const DataFrame& df, const std::string& name,
+                                 const V& value) {
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_eq(value))) << name;
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_ne(value))) << name;
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_lt(value))) << name;
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_le(value))) << name;
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_gt(value))) << name;
+    EXPECT_TRUE(fast_filter_matches_rows(df, col(name).cmp_ge(value))) << name;
+}
+
+TEST(FastFilterTest, EveryValueTypeOnEveryColumnType) {
+    const auto df = tricky_frame();
+    for (const std::string name : {"i", "d", "b", "s", "missing"}) {
+        expect_all_ops_match(df, name, 0);
+        expect_all_ops_match(df, name, 7);
+        expect_all_ops_match(df, name, -1);
+        expect_all_ops_match(df, name, 42LL);
+        expect_all_ops_match(df, name,
+                             std::numeric_limits<std::int64_t>::max());
+        expect_all_ops_match(df, name, 128u);
+        expect_all_ops_match(df, name, std::uint64_t{65535});
+        expect_all_ops_match(df, name, static_cast<short>(-128));
+        expect_all_ops_match(df, name, static_cast<unsigned short>(255));
+        expect_all_ops_match(df, name, static_cast<signed char>(127));
+        expect_all_ops_match(df, name, static_cast<unsigned char>(42));
+        expect_all_ops_match(df, name, 'A');
+        expect_all_ops_match(df, name, 0.5);
+        expect_all_ops_match(df, name, -0.0);
+        expect_all_ops_match(df, name, 7.25);
+        expect_all_ops_match(df, name, 0.1);
+        expect_all_ops_match(df, name, std::numeric_limits<double>::infinity());
+        expect_all_ops_match(df, name,
+                             std::numeric_limits<double>::quiet_NaN());
+        expect_all_ops_match(df, name, 0.1f);
+        expect_all_ops_match(df, name, 7.25f);
+        expect_all_ops_match(df, name, "abc"s);
+        expect_all_ops_match(df, name, ""s);
+        expect_all_ops_match(df, name, "true"s);
+        expect_all_ops_match(df, name, "7"s);
+        expect_all_ops_match(df, name, "0.1"s);
+        expect_all_ops_match(df, name, "3.0"s);
+        expect_all_ops_match(df, name, "-0.0"s);
+    }
+}
+
+TEST(FastFilterTest, IndexSelectors) {
+    const auto df = tricky_frame();
+    for (std::size_t i = 0; i < 6; ++i) {
+        expect_all_ops_match(df, std::to_string(i), 7);
+        EXPECT_TRUE(fast_filter_matches_rows(df, col_idx(i).cmp_eq(7)));
+        EXPECT_TRUE(fast_filter_matches_rows(df, col_idx(i).cmp_gt(0.5)));
+        EXPECT_TRUE(fast_filter_matches_rows(df, col_idx(i).cmp_ne("true"s)));
+    }
+}
+
+TEST(FastFilterTest, CombinedPredicates) {
+    const auto df = tricky_frame();
+    EXPECT_TRUE(fast_filter_matches_rows(
+        df, (col("i").cmp_gt(0) && col("d").cmp_lt(100.0)) ||
+                !col("b").cmp_eq("true"s)));
+    EXPECT_TRUE(fast_filter_matches_rows(
+        df, !(col("s").cmp_eq("abc"s) || col("i").cmp_le(-1)) &&
+                col("d").cmp_ne(0.0)));
+    EXPECT_TRUE(fast_filter_matches_rows(df, !!col("i").cmp_eq(7)));
+    EXPECT_TRUE(fast_filter_matches_rows(
+        df, col("missing").cmp_eq(1) || col("i").cmp_eq(7)));
+    EXPECT_TRUE(fast_filter_matches_rows(df, !col("missing").cmp_eq(1)));
+}
+
+TEST(FastFilterTest, DeepTrees) {
+    const auto df = tricky_frame();
+    auto p = col("i").cmp_eq(0);
+    for (int i = 1; i < 300; ++i) p = std::move(p) || col("i").cmp_eq(i);
+    EXPECT_TRUE(fast_filter_matches_rows(df, p));
+    EXPECT_TRUE(fast_filter_matches_rows(df, !p && col("d").cmp_gt(0.0)));
+}
+
+TEST(FastFilterTest, KeepsAllColumnsAndNulls) {
+    const auto df = tricky_frame();
+    const auto kept = df.filter(col("i").cmp_ge(0));
+    EXPECT_EQ(kept.columns(), df.columns());
+    EXPECT_EQ(kept.dtypes(), df.dtypes());
+    EXPECT_TRUE(fast_filter_matches_rows(df, col("i").cmp_ge(0)));
+}
+
+TEST(FastFilterTest, EmptyPredicateOnEmptyFrameIsFine) {
+    EXPECT_EQ(DataFrame{}.filter(CSVReader::RowPredicate{}).shape(),
+              (Shape{0, 0}));
+    EXPECT_EQ(
+        small_frame().head(0).filter(CSVReader::RowPredicate{}).num_rows(), 0u);
+}
+
+TEST(FastFilterTest, EmptyPredicateOnRowsThrows) {
+    EXPECT_THROW((void)small_frame().filter(CSVReader::RowPredicate{}),
+                 std::bad_function_call);
+}
+
+TEST(FastFilterTest, LambdaPredicatesStillSeeRows) {
+    const auto df = small_frame();
+    int calls = 0;
+    const auto kept = df.filter([&calls](const CSVReader::RowView& rv) {
+        ++calls;
+        return rv.get<int>(0).value_or(0) % 2 == 0;
+    });
+    EXPECT_EQ(calls, 6);
+    EXPECT_EQ(kept.num_rows(), 3u);
+}
+
+TEST(FastFilterTest, ReadThenFilter) {
+    const auto df = read_text("id,price,sym\n1,1.5,A\n2,,B\n3,2.0,A\n4,9,C\n");
+    EXPECT_TRUE(fast_filter_matches_rows(
+        df, col("price").cmp_gt(1.0) && col("sym").cmp_eq("A"s)));
+    EXPECT_EQ(df.filter(col("price").cmp_gt(1.0) && col("sym").cmp_eq("A"s))
+                  .num_rows(),
+              2u);
+    EXPECT_EQ(df.filter(col("price").cmp_eq(9)).num_rows(), 0u);
+    EXPECT_EQ(df.filter(col("price").cmp_eq(9.0)).num_rows(), 1u);
 }

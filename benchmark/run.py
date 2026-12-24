@@ -42,7 +42,7 @@ def main() -> int:
     size_filter = "|".join(sizes)
     run([
         str(BENCH_DIR / "csvreader_bench"),
-        f"--benchmark_filter=read_mean_price/({size_filter})/",
+        f"--benchmark_filter=(read_mean_price|filter)/({size_filter})/",
         f"--benchmark_out={timing_file}",
         "--benchmark_out_format=json",
     ])
@@ -82,6 +82,17 @@ def main() -> int:
             lines.append(f"| {size} | {lib} | error: {error.strip()[:60]} | | |")
         else:
             lines.append(f"| {size} | {lib} | {ms:.1f} | {mbs:.0f} | {peak:.0f} |")
+    lines += [
+        "",
+        "| Dataset | Filter (price > 500 && symbol == AAPL) | Time (ms) | Rows kept |",
+        "|---|---|---:|---:|",
+    ]
+    for size in sizes:
+        for kind in ("typed", "row_by_row"):
+            matches = [b for name, b in timings.items() if name.startswith(f"filter/{size}/{kind}/")]
+            if matches:
+                b = matches[0]
+                lines.append(f"| {size} | {kind.replace('_', ' ')} | {b['real_time']:.1f} | {b['rows_kept']:.0f} |")
     table = "\n".join(lines)
     (RESULTS_DIR / "results.md").write_text(table + "\n")
     (RESULTS_DIR / "results.json").write_text(json.dumps(rows, indent=2) + "\n")

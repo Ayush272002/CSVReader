@@ -1,6 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +15,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "stats.hpp"
@@ -60,6 +64,17 @@ namespace CSVReader {
         void push_back(T value) {
             data_.push_back(storage_type(std::move(value)));
             valid_.push_back(1);
+        }
+
+        /// @brief Reserve room for n values (like std::vector::reserve).
+        void reserve(const std::size_t n) {
+            data_.reserve(n);
+            valid_.reserve(n);
+        }
+
+        /// @brief Number of values the column can hold without reallocating.
+        [[nodiscard]] std::size_t capacity() const noexcept {
+            return std::min(data_.capacity(), valid_.capacity());
         }
 
         void push_null() {
@@ -223,5 +238,51 @@ namespace CSVReader {
         std::vector<std::uint8_t> valid_;
         std::size_t null_count_ = 0;
     };
+
+    /// @brief A column of any supported type.
+    using AnyColumn = std::variant<Column<std::int64_t>, Column<double>,
+                                   Column<bool>, Column<std::string>>;
+
+    namespace detail {
+        /**
+         * @brief Shortest text that reads back as exactly the same double.
+         * Finite whole numbers get ".0" ("3.0", not "3") so they still look
+         * like doubles; non-finite values are "inf", "-inf" and "nan".
+         */
+        [[nodiscard]] inline std::string format_double(const double v) {
+            std::array<char, 32> buf{};
+            const auto res =
+                std::to_chars(buf.data(), buf.data() + buf.size(), v);
+            std::string text(buf.data(), res.ptr);
+            if (std::isfinite(v) &&
+                text.find_first_of(".e") == std::string::npos)
+                text += ".0";
+            return text;
+        }
+    }  // namespace detail
+
+    /**
+     * @brief A cell as text, or nullopt for a null: integers in decimal,
+     * doubles in their shortest exact form (always with "." or "e"), bools as
+     * "true" / "false", strings unchanged.
+     */
+    [[nodiscard]] inline std::optional<std::string> cell_text(
+        const AnyColumn& column, const std::size_t row) {
+        return std::visit(
+            [row]<typename T>(
+                const Column<T>& c) -> std::optional<std::string> {
+                const auto v = c[row];
+                if (!v) return std::nullopt;
+                if constexpr (std::same_as<T, std::string>)
+                    return *v;
+                else if constexpr (std::same_as<T, bool>)
+                    return *v ? "true" : "false";
+                else if constexpr (std::same_as<T, double>)
+                    return detail::format_double(*v);
+                else
+                    return std::to_string(*v);
+            },
+            column);
+    }
 
 }  // namespace CSVReader

@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -937,3 +939,71 @@ TEST(RowViewRawDeathTest, OutOfRangeAssertsInDebugBuilds) {
     EXPECT_DEATH((void)RowView{}.raw(0), "out of range");
 }
 #endif
+
+TEST(RowPredicateTest, ComparisonsAreStructured) {
+    EXPECT_TRUE(col("a").cmp_eq(1).is_structured());
+    EXPECT_TRUE(col_idx(0).cmp_lt(2.5).is_structured());
+    EXPECT_TRUE(col_ct<"a">().cmp_ne(std::string("x")).is_structured());
+    EXPECT_TRUE(
+        ((col("a").cmp_eq(1) && !col("b").cmp_gt(2)) || col("c").cmp_le(3))
+            .is_structured());
+}
+
+TEST(RowPredicateTest, CallablesAreNotStructured) {
+    const RowPredicate lambda = [](const RowView&) { return true; };
+    EXPECT_FALSE(lambda.is_structured());
+    EXPECT_FALSE((col("a").cmp_eq(1) && lambda).is_structured());
+    EXPECT_FALSE((!lambda).is_structured());
+}
+
+TEST(RowPredicateTest, EmptyPredicate) {
+    const RowPredicate empty;
+    EXPECT_FALSE(static_cast<bool>(empty));
+    EXPECT_FALSE(empty.is_structured());
+    EXPECT_THROW((void)empty(RowView{}), std::bad_function_call);
+    EXPECT_THROW((void)(col("a").cmp_eq(1) || empty)(RowView{}),
+                 std::bad_function_call);
+    EXPECT_FALSE((col("a").cmp_eq(1) && empty).is_structured());
+}
+
+TEST(RowPredicateTest, NonEmptyConvertsToTrue) {
+    EXPECT_TRUE(static_cast<bool>(col("a").cmp_eq(1)));
+    const RowPredicate lambda = [](const RowView&) { return false; };
+    EXPECT_TRUE(static_cast<bool>(lambda));
+}
+
+TEST(RowPredicateTest, UsableAsStdFunction) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"5"});
+    const std::function<bool(const RowView&)> fn = col("n").cmp_eq(5);
+    EXPECT_TRUE(fn(view_of(r, &headers)));
+}
+
+TEST(RowPredicateTest, AcceptsCallablesReturningConvertibleToBool) {
+    const RowPredicate p = [](const RowView& rv) { return rv.size(); };
+    const CSVRow r = make_row({"a"});
+    EXPECT_TRUE(p(view_of(r)));
+    EXPECT_FALSE(p(RowView{}));
+}
+
+TEST(RowPredicateTest, CopiesShareTheSameCondition) {
+    const Strings headers{"n"};
+    const CSVRow r = make_row({"7"});
+    const RowPredicate a = col("n").cmp_gt(5);
+    RowPredicate b;
+    b = a;
+    EXPECT_EQ(a(view_of(r, &headers)), b(view_of(r, &headers)));
+    EXPECT_TRUE(b.is_structured());
+}
+
+TEST(ColumnSelectorTest, ResolvesAgainstNameLists) {
+    const Strings names{"a", "b", "a"};
+    EXPECT_EQ(col("a").resolve_index(std::span<const std::string>(names)),
+              std::optional<std::size_t>{0});
+    EXPECT_EQ(col("b").resolve_index(std::span<const std::string>(names)),
+              std::optional<std::size_t>{1});
+    EXPECT_FALSE(col("z").resolve_index(std::span<const std::string>(names)));
+    EXPECT_EQ(col_idx(2).resolve_index(std::span<const std::string>(names)),
+              std::optional<std::size_t>{2});
+    EXPECT_FALSE(col_idx(3).resolve_index(std::span<const std::string>(names)));
+}

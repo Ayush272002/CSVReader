@@ -741,3 +741,28 @@ TEST(ColumnTemporaryTest, StatsStillWorkOnTemporaries) {
     EXPECT_EQ(CSVReader::stats::median(DblCol("x", std::vector{1.0, 3.0})),
               std::optional{2.0});
 }
+
+TEST(ColumnReserveTest, ReserveGrowsCapacityWithoutChangingContents) {
+    IntCol c("x", std::vector<std::int64_t>{1, 2});
+    c.reserve(1000);
+    EXPECT_GE(c.capacity(), 1000u);
+    EXPECT_EQ(c.size(), 2u);
+    EXPECT_EQ(c[1], std::optional<std::int64_t>{2});
+}
+
+TEST(ColumnReserveTest, PushingWithinCapacityKeepsDataPointer) {
+    DblCol c("x");
+    c.reserve(64);
+    c.push_back(1.0);
+    const auto* before = c.data().data();
+    for (int i = 0; i < 63; ++i) c.push_null();
+    EXPECT_EQ(c.data().data(), before);
+    EXPECT_EQ(c.null_count(), 63u);
+}
+
+TEST(ColumnReserveTest, ReserveSmallerIsHarmless) {
+    StrCol c("x", std::vector{"a"s, "b"s, "c"s});
+    c.reserve(0);
+    EXPECT_EQ(c.size(), 3u);
+    EXPECT_EQ(c.unique(), (std::vector{"a"s, "b"s, "c"s}));
+}

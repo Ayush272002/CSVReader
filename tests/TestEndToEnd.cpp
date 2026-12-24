@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <random>
 #include <set>
@@ -16,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "ReferenceRead.hpp"
 #include "TestHelpers.hpp"
 #include "csvreader/csvreader.hpp"
 
@@ -957,5 +960,316 @@ TEST(WorkflowEndToEndTest, MessyFileSurvivesWriteAndRead) {
         w.line_terminator = term;
         EXPECT_TRUE(frames_equal(df, must_read_text(to_csv_ok(df, w))))
             << term.size();
+    }
+}
+
+static ::testing::AssertionResult same_as_reference(const std::string_view text,
+                                                    const ReadOptions& opt) {
+    const TempCsv f(text);
+    const auto fast = CSVReader::read(f.path(), opt);
+    const auto slow = reference::read(f.path(), opt);
+    if (fast.has_value() != slow.has_value())
+        return ::testing::AssertionFailure()
+               << "new "
+               << (fast ? "succeeded" : "failed: " + fast.error().message)
+               << ", reference "
+               << (slow ? "succeeded" : "failed: " + slow.error().message);
+    if (!fast) {
+        if (fast.error().kind != slow.error().kind)
+            return ::testing::AssertionFailure()
+                   << "error kinds differ: " << fast.error().message << " vs "
+                   << slow.error().message;
+        if (fast.error().row != slow.error().row)
+            return ::testing::AssertionFailure() << "error rows differ";
+        return ::testing::AssertionSuccess();
+    }
+    if (fast->dtypes() != slow->dtypes())
+        return ::testing::AssertionFailure() << "dtypes differ";
+    const auto cells = frames_equal(*slow, *fast);
+    if (!cells) return cells;
+    for (const auto& name : slow->columns()) {
+        const auto* a = slow->get<double>(name);
+        const auto* b = fast->get<double>(name);
+        if (a == nullptr) continue;
+        for (std::size_t r = 0; r < a->size(); ++r)
+            if ((*a)[r] && std::signbit(*(*a)[r]) != std::signbit(*(*b)[r]))
+                return ::testing::AssertionFailure()
+                       << "sign of zero differs in '" << name << "' row " << r;
+    }
+    return ::testing::AssertionSuccess();
+}
+
+class ReadEquivalenceTest : public ::testing::TestWithParam<std::uint32_t> {};
+
+TEST_P(ReadEquivalenceTest, RandomTablesInEveryFormat) {
+    TableGenerator gen(GetParam() + 50'000);
+    auto g = gen.make(100, true);
+    std::mt19937 pick(GetParam());
+    if (pick() % 3 == 0) g.options.ragged = RaggedRows::PadWithNull;
+    if (pick() % 4 == 0) g.options.null_tokens = {"NA", ""};
+    if (pick() % 5 == 0) g.options.null_tokens = {};
+    if (pick() % 4 == 0 && g.expected.num_columns() > 0) {
+        const auto& name =
+            g.expected.columns()[pick() % g.expected.num_columns()];
+        const std::array types{DType::Bool, DType::Int64, DType::Double,
+                               DType::String};
+        g.options.dtypes[name] = types[pick() % types.size()];
+    }
+    EXPECT_TRUE(same_as_reference(g.text, g.options));
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, ReadEquivalenceTest,
+                         ::testing::Range<std::uint32_t>(1, 301));
+
+TEST(ReadEquivalenceEdgeTest, TypeWideningCases) {
+    const std::vector<std::string> columns{
+        "1\n2\n3\n",
+        "1\n2.5\n3\n",
+        "1\n-0\n2.5\n",
+        "-0\n1\n",
+        "-0\n0.5\n",
+        "+0\n-0.0\n",
+        "1\n9223372036854775808\n",
+        "1\n2\nthree\n",
+        "true\nfalse\n1\n",
+        "1\ntrue\n",
+        "2.5\ntrue\n",
+        "NA\n\n7\n",
+        "NA\nx\n",
+        "007\n1.5\n",
+        "007\nabc\n",
+        " 42 \n1.5\n",
+        "1e400\n1\n",
+        "1\n1e400\n",
+        "inf\n1\n",
+    };
+    for (const auto& body : columns) {
+        EXPECT_TRUE(same_as_reference("x\n" + body, {})) << body;
+        ReadOptions sampled;
+        sampled.infer_rows = 1;
+        EXPECT_TRUE(same_as_reference("x\n" + body, sampled)) << body;
+    }
+}
+
+TEST(ReadEquivalenceEdgeTest, OverridesAndErrors) {
+    const std::vector<std::pair<std::string, std::map<std::string, DType>>>
+        cases{
+            {"a,b\n1,2\n3,x\n", {{"b", DType::Int64}}},
+            {"a,b\n1,2\n3,x\n4\n", {{"b", DType::Int64}}},
+            {"a,b\n1,2\n", {{"nope", DType::Int64}}},
+            {"a,b\n1,2\n", {{"a", DType::Null}}},
+            {"a,b\n1\n", {{"nope", DType::Int64}}},
+            {"a,b\nx,y\n", {{"a", DType::Bool}, {"b", DType::Double}}},
+            {"a,b\n1,2\n", {{"a", DType::String}, {"b", DType::Double}}},
+            {"a,a\n1,2\n", {{"a.1", DType::String}}},
+    };
+    for (const auto& [text, overrides] : cases) {
+        ReadOptions opt;
+        for (const auto& [name, type] : overrides) opt.dtypes[name] = type;
+        EXPECT_TRUE(same_as_reference(text, opt)) << text;
+    }
+}
+
+TEST(ReadEquivalenceEdgeTest, StructureCases) {
+    const std::vector<std::string> texts{
+        "",
+        "\n\n",
+        "\xEF\xBB\xBF",
+        "a,b\n",
+        "a,b",
+        ",b,\n1,2,3\n",
+        "a,a,a.1\n1,2,3\n",
+        "a,b\n1,2\n3\n",
+        "a,b\n1,2,3\n",
+        "a\n\"\"\n\"x\"\n",
+        "a,b\r\n1,\"two\r\nlines\"\r\n",
+        "a,b\n1,\"open\n",
+        "\xEF\xBB\xBF\"id\",name\r1,x\r",
+    };
+    for (const auto& text : texts) {
+        for (const bool header : {true, false}) {
+            for (const auto ragged :
+                 {RaggedRows::Error, RaggedRows::PadWithNull}) {
+                ReadOptions opt;
+                opt.has_header = header;
+                opt.ragged = ragged;
+                EXPECT_TRUE(same_as_reference(text, opt))
+                    << "header=" << header << " text=" << text;
+            }
+        }
+    }
+}
+
+TEST(ReadEquivalenceEdgeTest, HousingFile) {
+    std::ifstream in(dataFile("housing.csv"), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    EXPECT_TRUE(same_as_reference(text, {}));
+}
+
+TEST(ReadEquivalenceFuzzTest, RandomBytes) {
+    std::mt19937 gen(31337);
+    const std::string alphabet =
+        std::string("a1.-+e,;|\t\"\n\r NAtrufls0") + '\0' + "\xFF\xEF\xBB\xBF";
+    std::uniform_int_distribution<std::size_t> len(0, 160);
+    std::uniform_int_distribution<std::size_t> ch(0, alphabet.size() - 1);
+    const std::array delimiters{',', ';', '\t', '|'};
+    for (int i = 0; i < 2500; ++i) {
+        std::string text;
+        const auto n = len(gen);
+        for (std::size_t k = 0; k < n; ++k) text += alphabet[ch(gen)];
+        ReadOptions opt;
+        opt.delimiter = delimiters[static_cast<std::size_t>(i) % 4];
+        opt.has_header = i % 3 != 0;
+        opt.ragged = i % 2 ? RaggedRows::PadWithNull : RaggedRows::Error;
+        if (i % 7 == 0) opt.null_tokens = {};
+        EXPECT_TRUE(same_as_reference(text, opt)) << "iteration " << i;
+    }
+}
+
+TEST(ReadEquivalenceFuzzTest, RandomTypedCells) {
+    std::mt19937 gen(4242);
+    const std::array<std::string, 18> cells{
+        "1",       "-2",    "0",   "-0",
+        "3.5",     "-0.0",  "1e3", "true",
+        "TRUE",    "NA",    "",    "x",
+        " 4 ",     "1e400", "007", "9223372036854775808",
+        "\"q,v\"", "nan"};
+    for (int i = 0; i < 1500; ++i) {
+        const auto ncols = 1 + gen() % 4;
+        const auto nrows = gen() % 25;
+        std::string text;
+        for (std::size_t c = 0; c < ncols; ++c)
+            text += (c ? ",c" : "c") + std::to_string(c);
+        text += "\n";
+        for (std::size_t r = 0; r < nrows; ++r) {
+            const auto width = gen() % 8 == 0 ? 1 + gen() % 5 : ncols;
+            for (std::size_t c = 0; c < width; ++c) {
+                if (c) text += ',';
+                text += cells[gen() % cells.size()];
+            }
+            text += "\n";
+        }
+        ReadOptions opt;
+        opt.ragged = i % 2 ? RaggedRows::PadWithNull : RaggedRows::Error;
+        opt.infer_rows = static_cast<std::size_t>(i % 4);
+        if (i % 5 == 0)
+            opt.dtypes["c0"] =
+                std::array{DType::Bool, DType::Int64, DType::Double,
+                           DType::String}[gen() % 4];
+        EXPECT_TRUE(same_as_reference(text, opt)) << "iteration " << i << "\n"
+                                                  << text;
+    }
+}
+
+class FastFilterEquivalenceTest
+    : public ::testing::TestWithParam<std::uint32_t> {};
+
+static CSVReader::RowPredicate random_leaf(const DataFrame& df,
+                                           std::mt19937& gen) {
+    const auto ncols = df.num_columns();
+    const auto choice = gen() % 10;
+    CSVReader::ColumnSelector selector =
+        choice == 0   ? CSVReader::col("no such column")
+        : choice == 1 ? CSVReader::col_idx(ncols + gen() % 3)
+        : choice < 4
+            ? CSVReader::col_idx(gen() % std::max<std::size_t>(ncols, 1))
+            : CSVReader::col(ncols ? df.columns()[gen() % ncols] : "x");
+    std::string sample = "0";
+    if (ncols > 0 && df.num_rows() > 0) {
+        const auto c = gen() % ncols;
+        const auto r = gen() % df.num_rows();
+        if (const auto t = CSVReader::cell_text(*df.column(df.columns()[c]), r))
+            sample = *t;
+    }
+    std::int64_t as_int = 0;
+    std::from_chars(sample.data(), sample.data() + sample.size(), as_int);
+    double as_double = 0.0;
+    std::from_chars(sample.data(), sample.data() + sample.size(), as_double);
+    const auto op = gen() % 6;
+    const auto make = [&](auto value) -> CSVReader::RowPredicate {
+        switch (op) {
+            case 0:
+                return selector.cmp_eq(value);
+            case 1:
+                return selector.cmp_ne(value);
+            case 2:
+                return selector.cmp_lt(value);
+            case 3:
+                return selector.cmp_le(value);
+            case 4:
+                return selector.cmp_gt(value);
+            default:
+                return selector.cmp_ge(value);
+        }
+    };
+    switch (gen() % 8) {
+        case 0:
+            return make(as_int);
+        case 1:
+            return make(static_cast<int>(as_int % 100000));
+        case 2:
+            return make(static_cast<unsigned>(as_int < 0 ? -as_int % 1000
+                                                         : as_int % 1000));
+        case 3:
+            return make(as_double);
+        case 4:
+            return make(static_cast<float>(as_double));
+        case 5:
+            return make(sample);
+        case 6:
+            return make(std::string(gen() % 2 ? "true" : "plain"));
+        default:
+            return make(static_cast<short>(as_int % 30000));
+    }
+}
+
+static CSVReader::RowPredicate random_predicate(const DataFrame& df,
+                                                std::mt19937& gen,
+                                                const int depth) {
+    if (depth == 0 || gen() % 3 == 0) return random_leaf(df, gen);
+    switch (gen() % 3) {
+        case 0:
+            return random_predicate(df, gen, depth - 1) &&
+                   random_predicate(df, gen, depth - 1);
+        case 1:
+            return random_predicate(df, gen, depth - 1) ||
+                   random_predicate(df, gen, depth - 1);
+        default:
+            return !random_predicate(df, gen, depth - 1);
+    }
+}
+
+TEST_P(FastFilterEquivalenceTest, RandomPredicatesOnRandomTables) {
+    TableGenerator gen(GetParam() + 90'000);
+    const auto df = gen.make(120, false).expected;
+    std::mt19937 pick(GetParam());
+    for (int i = 0; i < 20; ++i) {
+        const auto predicate = random_predicate(df, pick, 3);
+        ASSERT_TRUE(predicate.is_structured());
+        const auto fast = df.filter(predicate);
+        const auto slow = df.filter([predicate](const CSVReader::RowView& rv) {
+            return predicate(rv);
+        });
+        EXPECT_TRUE(frames_equal(slow, fast)) << "predicate " << i;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, FastFilterEquivalenceTest,
+                         ::testing::Range<std::uint32_t>(1, 201));
+
+TEST(HousingEndToEndTest, FastFilterMatchesRowFilter) {
+    const auto df = must_read(dataFile("housing.csv"));
+    const std::vector<CSVReader::RowPredicate> predicates{
+        col("bedrooms").cmp_ge(4) && col("airconditioning").cmp_eq("yes"s),
+        col("price").cmp_gt(5'000'000) || col_ct<"prefarea">().cmp_eq("yes"s),
+        !col("mainroad").cmp_eq("yes"s),
+        col("area").cmp_le(3000.0) &&
+            !col("furnishingstatus").cmp_ne("furnished"s),
+    };
+    for (const auto& p : predicates) {
+        const auto fast = df.filter(p);
+        const auto slow =
+            df.filter([p](const CSVReader::RowView& rv) { return p(rv); });
+        EXPECT_TRUE(frames_equal(slow, fast));
     }
 }
