@@ -29,13 +29,10 @@
 #include "column.hpp"
 #include "parser.hpp"
 #include "row.hpp"
+#include "tokenizer.hpp"
 #include "utils.hpp"
 
 namespace CSVReader {
-
-    /// @brief A column of any supported type.
-    using AnyColumn = std::variant<Column<std::int64_t>, Column<double>,
-                                   Column<bool>, Column<std::string>>;
 
     /// @brief What read() does with rows that have the wrong number of fields.
     enum class RaggedRows : std::uint8_t {
@@ -50,7 +47,8 @@ namespace CSVReader {
         bool has_header = true;
         std::vector<std::string> null_tokens{default_null_tokens.begin(),
                                              default_null_tokens.end()};
-        std::size_t infer_rows = 0;  ///< Rows used for type inference; 0 = all.
+        std::size_t infer_rows =
+            0;  ///< Ignored: inference always uses every row.
         std::unordered_map<std::string, DType> dtypes{};  ///< Type overrides.
         RaggedRows ragged = RaggedRows::Error;
     };
@@ -116,48 +114,6 @@ namespace CSVReader {
                 break;
         }
         return "null";
-    }
-
-    namespace detail {
-        /**
-         * @brief Shortest text that reads back as exactly the same double.
-         * Finite whole numbers get ".0" ("3.0", not "3") so they still look
-         * like doubles; non-finite values are "inf", "-inf" and "nan".
-         */
-        [[nodiscard]] inline std::string format_double(const double v) {
-            std::array<char, 32> buf{};
-            const auto res =
-                std::to_chars(buf.data(), buf.data() + buf.size(), v);
-            std::string text(buf.data(), res.ptr);
-            if (std::isfinite(v) &&
-                text.find_first_of(".e") == std::string::npos)
-                text += ".0";
-            return text;
-        }
-    }  // namespace detail
-
-    /**
-     * @brief A cell as text, or nullopt for a null: integers in decimal,
-     * doubles in their shortest exact form (always with "." or "e"), bools as
-     * "true" / "false", strings unchanged.
-     */
-    [[nodiscard]] inline std::optional<std::string> cell_text(
-        const AnyColumn& column, const std::size_t row) {
-        return std::visit(
-            [row]<typename T>(
-                const Column<T>& c) -> std::optional<std::string> {
-                const auto v = c[row];
-                if (!v) return std::nullopt;
-                if constexpr (std::same_as<T, std::string>)
-                    return *v;
-                else if constexpr (std::same_as<T, bool>)
-                    return *v ? "true" : "false";
-                else if constexpr (std::same_as<T, double>)
-                    return detail::format_double(*v);
-                else
-                    return std::to_string(*v);
-            },
-            column);
     }
 
     /// @brief Options for DataFrame::to_string() and operator<<.
@@ -389,24 +345,26 @@ namespace CSVReader {
 
         /**
          * @brief Rows for which the predicate is true.
-         * Each row is shown to the predicate as text: integers and doubles in
-         * their shortest exact form, bools as "true" / "false". A null is a
-         * default string_view, which never parses, so every comparison with
-         * a null is false (and its negation is true).
+         * Semantics: each row is seen as text (integers and doubles in their
+         * shortest exact form, bools as "true" / "false") and each comparison
+         * parses its cell as the comparison's value type; a cell that does not
+         * parse, and every null, makes the comparison false (and its negation
+         * true).
+         * Predicates built only from col() / col_idx() / col_ct<>()
+         * comparisons and &&, ||, ! are evaluated directly on the typed
+         * columns, with the same results; predicates containing a hand-written
+         * callable are evaluated row by row.
          */
         [[nodiscard]] DataFrame filter(const RowPredicate& predicate) const {
-            std::vector<std::size_t> keep;
-            std::vector<std::optional<std::string>> cells(columns_.size());
-            std::vector<std::string_view> views(columns_.size());
-            for (std::size_t r = 0; r < rows_; ++r) {
-                for (std::size_t c = 0; c < columns_.size(); ++c)
-                    cells[c] = CSVReader::cell_text(columns_[c], r);
-                for (std::size_t c = 0; c < columns_.size(); ++c)
-                    views[c] = cells[c] ? std::string_view(*cells[c])
-                                        : std::string_view{};
-                if (predicate(RowView(views, &names_))) keep.push_back(r);
+            if (rows_ == 0) return take({});
+            if (predicate.is_structured()) {
+                const auto mask = evaluate(predicate.node());
+                std::vector<std::size_t> keep;
+                for (std::size_t r = 0; r < rows_; ++r)
+                    if (mask[r] != 0) keep.push_back(r);
+                return take(keep);
             }
-            return take(keep);
+            return filter_rows(predicate);
         }
 
         /**
@@ -717,6 +675,59 @@ namespace CSVReader {
         }
 
     private:
+        /// @brief Row-by-row filter: renders each row as text for the
+        /// predicate.
+        [[nodiscard]] DataFrame filter_rows(
+            const RowPredicate& predicate) const {
+            std::vector<std::size_t> keep;
+            std::vector<std::optional<std::string>> cells(columns_.size());
+            std::vector<std::string_view> views(columns_.size());
+            for (std::size_t r = 0; r < rows_; ++r) {
+                for (std::size_t c = 0; c < columns_.size(); ++c)
+                    cells[c] = CSVReader::cell_text(columns_[c], r);
+                for (std::size_t c = 0; c < columns_.size(); ++c)
+                    views[c] = cells[c] ? std::string_view(*cells[c])
+                                        : std::string_view{};
+                if (predicate(RowView(views, &names_))) keep.push_back(r);
+            }
+            return take(keep);
+        }
+
+        /// @brief Match mask (one byte per row) for a structured predicate.
+        [[nodiscard]] std::vector<std::uint8_t> evaluate(
+            const detail::PredicatePtr& p) const {
+            return std::visit(
+                [this](const auto& n) -> std::vector<std::uint8_t> {
+                    using N = std::decay_t<decltype(n)>;
+                    if constexpr (std::same_as<N, detail::CompareNode>) {
+                        std::vector<std::uint8_t> out(rows_, 0);
+                        const auto idx = n.comparison->selector().resolve_index(
+                            std::span<const std::string>(names_));
+                        if (idx) n.comparison->on_column(columns_[*idx], out);
+                        return out;
+                    } else if constexpr (std::same_as<N, detail::NotNode>) {
+                        auto out = evaluate(n.operand);
+                        for (auto& m : out) m = m != 0 ? 0 : 1;
+                        return out;
+                    } else if constexpr (std::same_as<N, detail::AndNode>) {
+                        auto out = evaluate(n.lhs);
+                        const auto rhs = evaluate(n.rhs);
+                        for (std::size_t r = 0; r < rows_; ++r)
+                            out[r] &= rhs[r];
+                        return out;
+                    } else if constexpr (std::same_as<N, detail::OrNode>) {
+                        auto out = evaluate(n.lhs);
+                        const auto rhs = evaluate(n.rhs);
+                        for (std::size_t r = 0; r < rows_; ++r)
+                            out[r] |= rhs[r];
+                        return out;
+                    } else {
+                        throw std::logic_error("evaluate: opaque predicate");
+                    }
+                },
+                p->node);
+        }
+
         std::vector<AnyColumn> columns_;
         std::vector<std::string> names_;
         std::size_t rows_ = 0;
@@ -784,85 +795,6 @@ namespace CSVReader {
 
     namespace detail {
 
-        using RawCell = std::optional<std::string>;  ///< nullopt = padded
-
-        [[nodiscard]] inline bool cell_is_null(
-            const RawCell& cell,
-            const std::span<const std::string_view> null_tokens) {
-            return !cell || is_null_token(*cell, null_tokens);
-        }
-
-        /**
-         * @brief Infer a column type from its first `limit` cells (0 = all).
-         * If the sampled cells are all null, the whole column is used, so a
-         * sample of nulls never locks the column to String.
-         */
-        [[nodiscard]] inline DType infer_cells(
-            const std::vector<RawCell>& cells,
-            const std::span<const std::string_view> null_tokens,
-            const std::size_t limit) {
-            const auto scan = [&](const std::size_t n) {
-                auto result = DType::Null;
-                for (std::size_t i = 0; i < n && result != DType::String; ++i) {
-                    if (cell_is_null(cells[i], null_tokens)) continue;
-                    result = promote(result, detect_type(*cells[i]));
-                }
-                return result;
-            };
-            auto result =
-                scan(limit == 0 ? cells.size() : std::min(limit, cells.size()));
-            if (result == DType::Null) result = scan(cells.size());
-            return result == DType::Null ? DType::String : result;
-        }
-
-        template <ColumnType T>
-        [[nodiscard]] std::optional<T> parse_cell(const std::string& text) {
-            if constexpr (std::same_as<T, std::string>)
-                return text;
-            else if constexpr (std::same_as<T, bool>)
-                return parse_bool(text);
-            else if constexpr (std::same_as<T, std::int64_t>)
-                return parse_int64(text);
-            else
-                return parse_double(text);
-        }
-
-        /// @return the column, or the first row that does not parse as T.
-        template <ColumnType T>
-        [[nodiscard]] std::expected<AnyColumn, std::size_t> build_typed(
-            const std::string& name, const std::vector<RawCell>& cells,
-            const std::span<const std::string_view> null_tokens) {
-            Column<T> col(name);
-            for (std::size_t i = 0; i < cells.size(); ++i) {
-                if (cell_is_null(cells[i], null_tokens)) {
-                    col.push_null();
-                    continue;
-                }
-                auto v = parse_cell<T>(*cells[i]);
-                if (!v) return std::unexpected(i);
-                col.push_back(std::move(*v));
-            }
-            return AnyColumn(std::move(col));
-        }
-
-        [[nodiscard]] inline std::expected<AnyColumn, std::size_t> build_column(
-            const std::string& name, const std::vector<RawCell>& cells,
-            const DType type,
-            const std::span<const std::string_view> null_tokens) {
-            switch (type) {
-                case DType::Bool:
-                    return build_typed<bool>(name, cells, null_tokens);
-                case DType::Int64:
-                    return build_typed<std::int64_t>(name, cells, null_tokens);
-                case DType::Double:
-                    return build_typed<double>(name, cells, null_tokens);
-                case DType::Null:
-                case DType::String:
-                    break;
-            }
-            return build_typed<std::string>(name, cells, null_tokens);
-        }
-
         /**
          * @brief Make column names unique and non-empty, like pandas:
          * "" -> "Unnamed: i", a repeated "x" -> "x.1", "x.2", ...
@@ -887,61 +819,279 @@ namespace CSVReader {
             return names;
         }
 
-        template <char Delim, bool Header>
-        [[nodiscard]] std::expected<DataFrame, Error> read_impl(
-            const std::string_view path, const ReadOptions& options) {
-            std::optional<CSVParser<Delim, Header>> parser;
-            try {
-                parser.emplace(path);
-            } catch (const std::runtime_error&) {
+        /// @brief The whole file in memory, without a UTF-8 byte order mark.
+        [[nodiscard]] inline std::expected<std::string, Error> load_file(
+            const std::string_view path) {
+            std::ifstream in(std::string(path), std::ios::binary);
+            if (!in.is_open())
                 return std::unexpected(
                     Error{Error::Kind::FileNotFound,
                           std::format("cannot open '{}'", path)});
+            std::string text;
+            in.seekg(0, std::ios::end);
+            const auto size = in.tellg();
+            if (size > 0) {
+                text.resize(static_cast<std::size_t>(size));
+                in.seekg(0, std::ios::beg);
+                in.read(text.data(), static_cast<std::streamsize>(size));
+                text.resize(static_cast<std::size_t>(in.gcount()));
+            }
+            if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+            return text;
+        }
+
+        /**
+         * @brief Builds one column while the file is read, parsing each cell
+         * straight into the column's current type and widening the type when
+         * a cell does not fit (Int64 -> Double, anything -> String). The end
+         * result is the same type that inferring from every cell would give.
+         * A column that turns into String after holding other values is
+         * marked for a second pass, which re-reads its original text.
+         */
+        class ColumnBuilder {
+        public:
+            ColumnBuilder(std::string name, const std::optional<DType> forced,
+                          const std::size_t expected_rows)
+                : name_(std::move(name)),
+                  forced_(forced),
+                  expected_rows_(expected_rows) {
+                if (forced_) start(*forced_);
             }
 
-            std::vector<std::string> names;
-            std::optional<CSVRow> first;
-            if constexpr (Header) {
-                names = parser->headers();
-            } else {
-                first = parser->read_row();
-                if (first)
-                    for (std::size_t i = 0; i < first->size(); ++i)
-                        names.push_back(std::to_string(i));
+            /// @brief Add a null (a null token, or padding for a short row).
+            void add_null() {
+                if (rebuild_) return;
+                if (type_ == DType::Null) {
+                    ++leading_nulls_;
+                    return;
+                }
+                std::visit([](auto& c) { c.push_null(); }, column_);
             }
-            if (names.empty())
+
+            /**
+             * @brief Add a non-null cell.
+             * @return false if the column has a forced type the cell does not
+             * fit (the caller reports a TypeMismatch).
+             */
+            [[nodiscard]] bool add(const std::string_view cell,
+                                   const std::size_t row) {
+                if (rebuild_) return true;
+                switch (type_) {
+                    case DType::Null:
+                        start(detect_type(cell));
+                        return add(cell, row);
+                    case DType::Bool:
+                        if (const auto v = parse_bool(cell)) {
+                            std::get<Column<bool>>(column_).push_back(*v);
+                            return true;
+                        }
+                        return widen(cell, row);
+                    case DType::Int64:
+                        if (const auto v = parse_int64(cell)) {
+                            if (*v == 0 &&
+                                cell.find('-') != std::string_view::npos)
+                                negative_zero_rows_.push_back(row);
+                            std::get<Column<std::int64_t>>(column_).push_back(
+                                *v);
+                            return true;
+                        }
+                        return widen(cell, row);
+                    case DType::Double:
+                        if (const auto v = parse_double(cell)) {
+                            std::get<Column<double>>(column_).push_back(*v);
+                            return true;
+                        }
+                        return widen(cell, row);
+                    case DType::String:
+                        std::get<Column<std::string>>(column_).push_back(
+                            std::string(cell));
+                        return true;
+                }
+                return true;
+            }
+
+            /// @brief True if the column needs its text re-read (pass 2).
+            [[nodiscard]] bool needs_rebuild() const noexcept {
+                return rebuild_;
+            }
+
+            /// @brief Start the second pass: the column becomes String.
+            void begin_rebuild() {
+                Column<std::string> strings(name_);
+                strings.reserve(expected_rows_);
+                column_ = std::move(strings);
+                type_ = DType::String;
+                rebuild_ = false;
+                leading_nulls_ = 0;
+            }
+
+            /// @brief The finished column; an all-null column becomes String.
+            [[nodiscard]] AnyColumn finish() && {
+                if (type_ == DType::Null) {
+                    Column<std::string> nulls(name_);
+                    for (std::size_t i = 0; i < leading_nulls_; ++i)
+                        nulls.push_null();
+                    return nulls;
+                }
+                return std::move(column_);
+            }
+
+        private:
+            std::string name_;
+            std::optional<DType> forced_;
+            std::size_t expected_rows_ = 0;
+            DType type_ = DType::Null;
+            AnyColumn column_{Column<std::string>()};
+            std::size_t leading_nulls_ = 0;
+            std::vector<std::size_t> negative_zero_rows_;
+            bool rebuild_ = false;
+
+            template <ColumnType T>
+            void start_as() {
+                Column<T> c(name_);
+                c.reserve(expected_rows_);
+                for (std::size_t i = 0; i < leading_nulls_; ++i) c.push_null();
+                column_ = std::move(c);
+            }
+
+            void start(const DType type) {
+                switch (type) {
+                    case DType::Bool:
+                        start_as<bool>();
+                        break;
+                    case DType::Int64:
+                        start_as<std::int64_t>();
+                        break;
+                    case DType::Double:
+                        start_as<double>();
+                        break;
+                    case DType::Null:
+                    case DType::String:
+                        start_as<std::string>();
+                        break;
+                }
+                type_ = type == DType::Null ? DType::String : type;
+            }
+
+            bool widen(const std::string_view cell, const std::size_t row) {
+                if (forced_) return false;
+                const auto wider = promote(type_, detect_type(cell));
+                if (wider == DType::Double) {
+                    const auto& ints = std::get<Column<std::int64_t>>(column_);
+                    Column<double> doubles(name_);
+                    doubles.reserve(expected_rows_);
+                    std::size_t next_negative_zero = 0;
+                    for (std::size_t i = 0; i < ints.size(); ++i) {
+                        const auto v = ints[i];
+                        if (!v) {
+                            doubles.push_null();
+                            continue;
+                        }
+                        auto d = static_cast<double>(*v);
+                        if (next_negative_zero < negative_zero_rows_.size() &&
+                            negative_zero_rows_[next_negative_zero] == i) {
+                            d = -0.0;
+                            ++next_negative_zero;
+                        }
+                        doubles.push_back(d);
+                    }
+                    negative_zero_rows_.clear();
+                    column_ = std::move(doubles);
+                    type_ = DType::Double;
+                    return add(cell, row);
+                }
+                rebuild_ = true;
+                column_ = Column<std::string>(name_);
+                return true;
+            }
+        };
+
+        template <char Delim>
+        [[nodiscard]] std::expected<DataFrame, Error> read_text(
+            const std::string_view text, const std::string_view path,
+            const ReadOptions& options) {
+            Tokenizer<Delim> tokens(text);
+            const auto expected_rows =
+                static_cast<std::size_t>(std::ranges::count(text, '\n') +
+                                         std::ranges::count(text, '\r'));
+            const std::vector<std::string_view> null_tokens(
+                options.null_tokens.begin(), options.null_tokens.end());
+
+            std::vector<std::string> first;
+            const auto first_count = tokens.next_record(
+                [&first](std::size_t, const std::string_view f) {
+                    first.emplace_back(f);
+                });
+            if (first_count == 0)
                 return std::unexpected(
                     Error{Error::Kind::EmptyFile,
                           std::format("'{}' is empty", path)});
+
+            std::vector<std::string> names;
+            if (options.has_header) {
+                names = std::move(first);
+            } else {
+                for (std::size_t i = 0; i < first_count; ++i)
+                    names.push_back(std::to_string(i));
+            }
             names = unique_names(std::move(names));
-
             const auto ncols = names.size();
-            std::vector<std::vector<RawCell>> cells(ncols);
-            std::size_t row = 0;
 
-            const auto add_row = [&](const CSVRow& r) -> std::optional<Error> {
-                const auto& f = r.raw_fields();
-                if (f.size() > ncols ||
-                    (f.size() < ncols && options.ragged == RaggedRows::Error))
+            std::vector<ColumnBuilder> builders;
+            builders.reserve(ncols);
+            for (const auto& name : names) {
+                const auto it = options.dtypes.find(name);
+                std::optional<DType> forced;
+                if (it != options.dtypes.end() && it->second != DType::Null)
+                    forced = it->second;
+                builders.emplace_back(name, forced, expected_rows);
+            }
+
+            struct Mismatch {
+                std::size_t row;
+                std::string text;
+            };
+            std::vector<std::optional<Mismatch>> mismatches(ncols);
+            const auto add_cell = [&](const std::size_t c,
+                                      const std::string_view cell,
+                                      const std::size_t row) {
+                if (is_null_token(cell, null_tokens)) {
+                    builders[c].add_null();
+                } else if (!builders[c].add(cell, row) && !mismatches[c]) {
+                    mismatches[c] = Mismatch{row, std::string(cell)};
+                }
+            };
+
+            std::size_t row = 0;
+            const auto finish_row =
+                [&](const std::size_t count) -> std::optional<Error> {
+                if (count > ncols ||
+                    (count < ncols && options.ragged == RaggedRows::Error))
                     return Error{
                         Error::Kind::RaggedRow,
                         std::format("row {} has {} fields, expected {}", row,
-                                    f.size(), ncols),
+                                    count, ncols),
                         row};
-                for (std::size_t c = 0; c < ncols; ++c) {
-                    if (c < f.size())
-                        cells[c].emplace_back(std::string(f[c]));
-                    else
-                        cells[c].emplace_back(std::nullopt);
-                }
+                for (std::size_t c = count; c < ncols; ++c)
+                    builders[c].add_null();
                 ++row;
                 return std::nullopt;
             };
 
-            if (first)
-                if (auto e = add_row(*first)) return std::unexpected(*e);
-            while (auto r = parser->read_row())
-                if (auto e = add_row(*r)) return std::unexpected(*e);
+            if (!options.has_header) {
+                for (std::size_t c = 0; c < first.size(); ++c)
+                    add_cell(c, first[c], row);
+                if (auto e = finish_row(first.size()))
+                    return std::unexpected(*e);
+            }
+            for (;;) {
+                const auto count = tokens.next_record(
+                    [&](const std::size_t c, const std::string_view f) {
+                        if (c < ncols) add_cell(c, f, row);
+                    });
+                if (count == 0) break;
+                if (auto e = finish_row(count)) return std::unexpected(*e);
+            }
 
             for (const auto& [name, type] : options.dtypes) {
                 if (std::ranges::find(names, name) == names.end())
@@ -955,55 +1105,69 @@ namespace CSVReader {
                         std::format("column '{}' cannot be forced to Null",
                                     name)});
             }
+            for (std::size_t c = 0; c < ncols; ++c) {
+                if (!mismatches[c]) continue;
+                return std::unexpected(Error{
+                    Error::Kind::TypeMismatch,
+                    std::format("column '{}', row {}: '{}' does not fit the "
+                                "requested type",
+                                names[c], mismatches[c]->row,
+                                mismatches[c]->text),
+                    mismatches[c]->row});
+            }
 
-            const std::vector<std::string_view> tokens(
-                options.null_tokens.begin(), options.null_tokens.end());
+            std::vector<std::size_t> rebuild;
+            for (std::size_t c = 0; c < ncols; ++c) {
+                if (builders[c].needs_rebuild()) {
+                    builders[c].begin_rebuild();
+                    rebuild.push_back(c);
+                }
+            }
+            if (!rebuild.empty()) {
+                tokens.rewind();
+                if (options.has_header)
+                    (void)tokens.next_record(
+                        [](std::size_t, std::string_view) {});
+                std::vector<std::uint8_t> wanted(ncols, 0);
+                for (const auto c : rebuild) wanted[c] = 1;
+                std::size_t r = 0;
+                for (;;) {
+                    const auto count = tokens.next_record(
+                        [&](const std::size_t c, const std::string_view f) {
+                            if (c < ncols && wanted[c] != 0) add_cell(c, f, r);
+                        });
+                    if (count == 0) break;
+                    for (const auto c : rebuild)
+                        if (c >= count) builders[c].add_null();
+                    ++r;
+                }
+            }
 
             std::vector<AnyColumn> columns;
             columns.reserve(ncols);
-            for (std::size_t c = 0; c < ncols; ++c) {
-                const auto forced = options.dtypes.find(names[c]);
-                if (forced != options.dtypes.end()) {
-                    auto built = build_column(names[c], cells[c],
-                                              forced->second, tokens);
-                    if (!built)
-                        return std::unexpected(
-                            Error{Error::Kind::TypeMismatch,
-                                  std::format(
-                                      "column '{}', row {}: '{}' does not fit "
-                                      "the requested type",
-                                      names[c], built.error(),
-                                      *cells[c][built.error()]),
-                                  built.error()});
-                    columns.push_back(std::move(*built));
-                    continue;
-                }
-
-                auto type = infer_cells(cells[c], tokens, options.infer_rows);
-                auto built = build_column(names[c], cells[c], type, tokens);
-                if (!built) {
-                    type = infer_cells(cells[c], tokens, 0);
-                    built = build_column(names[c], cells[c], type, tokens);
-                }
-                columns.push_back(std::move(*built));
-            }
-
+            for (auto& b : builders) columns.push_back(std::move(b).finish());
             return DataFrame(std::move(columns));
         }
 
         template <char Delim>
         [[nodiscard]] std::expected<DataFrame, Error> read_with(
             const std::string_view path, const ReadOptions& options) {
-            return options.has_header ? read_impl<Delim, true>(path, options)
-                                      : read_impl<Delim, false>(path, options);
+            auto text = load_file(path);
+            if (!text) return std::unexpected(std::move(text.error()));
+            return read_text<Delim>(*text, path, options);
         }
 
     }  // namespace detail
 
     /**
      * @brief Read a CSV file into a DataFrame.
-     * Column types are inferred (Bool, Int64, Double, else String) unless
-     * overridden; cells matching a null token become nulls.
+     * Column types are inferred from every cell (Bool, Int64, Double, else
+     * String) unless overridden; cells matching a null token become nulls.
+     * The file is read into memory once and parsed in a single pass; only
+     * columns that turn out to be text after starting as numbers or bools are
+     * read a second time.
+     * ReadOptions::infer_rows is accepted for compatibility and no longer
+     * changes anything: inference always sees every row.
      */
     [[nodiscard]] inline std::expected<DataFrame, Error> read(
         const std::string_view path, const ReadOptions& options = {}) {

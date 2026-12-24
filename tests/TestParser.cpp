@@ -5,6 +5,7 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -13,6 +14,7 @@
 
 #include "TestHelpers.hpp"
 #include "csvreader/parser.hpp"
+#include "csvreader/tokenizer.hpp"
 
 TEST(ParserTest, CanOpenAndReadHeader) {
     const CSVReader::CSVParser parser(dataFile("housing.csv"));
@@ -624,4 +626,122 @@ TEST(ParseFieldTest, DefaultStringViewIsNullAndNeverParses) {
     EXPECT_FALSE(parse_field<double>(std::string_view{}).has_value());
     EXPECT_FALSE(parse_field<std::string>(std::string_view{}).has_value());
     EXPECT_EQ(parse_field<std::string>(std::string_view("")), "");
+}
+
+static std::vector<Fields> tokenize_all(const std::string_view text) {
+    CSVReader::detail::Tokenizer<','> tokenizer(text);
+    std::vector<Fields> records;
+    for (;;) {
+        Fields fields;
+        const auto count = tokenizer.next_record(
+            [&fields](std::size_t, const std::string_view f) {
+                fields.emplace_back(f);
+            });
+        if (count == 0) break;
+        EXPECT_EQ(count, fields.size());
+        records.push_back(std::move(fields));
+    }
+    return records;
+}
+
+static std::vector<Fields> parse_all(const std::string& text) {
+    const TempCsv f(text);
+    CSVParser<',', false> parser(f.path());
+    std::vector<Fields> records;
+    while (const auto row = parser.read_row())
+        records.push_back(fields_of(*row));
+    return records;
+}
+
+TEST(TokenizerTest, SimpleRecords) {
+    EXPECT_EQ(tokenize_all("a,b\n1,2\n"),
+              (std::vector<Fields>{{"a", "b"}, {"1", "2"}}));
+}
+
+TEST(TokenizerTest, EmptyAndBlankInput) {
+    EXPECT_TRUE(tokenize_all("").empty());
+    EXPECT_TRUE(tokenize_all("\n\r\n\r").empty());
+}
+
+TEST(TokenizerTest, LineEndingsAndBlankLines) {
+    EXPECT_EQ(tokenize_all("a\r\n\r\nb\rc\n\nd"),
+              (std::vector<Fields>{{"a"}, {"b"}, {"c"}, {"d"}}));
+}
+
+TEST(TokenizerTest, TrailingDelimiterAtEndOfText) {
+    EXPECT_EQ(tokenize_all("a,"), (std::vector<Fields>{{"a", ""}}));
+    EXPECT_EQ(tokenize_all(","), (std::vector<Fields>{{"", ""}}));
+}
+
+TEST(TokenizerTest, QuotedFields) {
+    EXPECT_EQ(tokenize_all("\"a,b\",\"c\"\"d\"\n\"\"\n"),
+              (std::vector<Fields>{{"a,b", "c\"d"}, {""}}));
+}
+
+TEST(TokenizerTest, QuotesInTheMiddleOfAField) {
+    EXPECT_EQ(tokenize_all("ab\"c,d\"e,f\n"),
+              (std::vector<Fields>{{"abc,de", "f"}}));
+}
+
+TEST(TokenizerTest, MultilineAndUnterminatedQuotes) {
+    EXPECT_EQ(tokenize_all("\"x\r\ny\",1\n\"open\nrest"),
+              (std::vector<Fields>{{"x\r\ny", "1"}, {"open\nrest"}}));
+}
+
+TEST(TokenizerTest, UnquotedFieldsAreViewsIntoTheText) {
+    const std::string text = "abc,def\n";
+    CSVReader::detail::Tokenizer<','> tokenizer(text);
+    std::vector<const char*> starts;
+    (void)tokenizer.next_record(
+        [&starts](std::size_t, const std::string_view f) {
+            starts.push_back(f.data());
+        });
+    ASSERT_EQ(starts.size(), 2u);
+    EXPECT_EQ(starts[0], text.data());
+    EXPECT_EQ(starts[1], text.data() + 4);
+}
+
+TEST(TokenizerTest, FieldIndexesCountFromZero) {
+    CSVReader::detail::Tokenizer<';'> tokenizer("a;b;c\n");
+    std::vector<std::size_t> indexes;
+    EXPECT_EQ(tokenizer.next_record(
+                  [&indexes](const std::size_t i, std::string_view) {
+                      indexes.push_back(i);
+                  }),
+              3u);
+    EXPECT_EQ(indexes, (std::vector<std::size_t>{0, 1, 2}));
+}
+
+TEST(TokenizerTest, RewindStartsAgain) {
+    CSVReader::detail::Tokenizer<','> tokenizer("a\nb\n");
+    const auto first = [&tokenizer] {
+        std::string out;
+        (void)tokenizer.next_record(
+            [&out](std::size_t, const std::string_view f) { out = f; });
+        return out;
+    };
+    EXPECT_EQ(first(), "a");
+    EXPECT_EQ(first(), "b");
+    tokenizer.rewind();
+    EXPECT_EQ(first(), "a");
+}
+
+TEST(TokenizerTest, HighAndNulBytes) {
+    using namespace std::string_view_literals;
+    EXPECT_EQ(tokenize_all("\xFF,x\0y\n"sv),
+              (std::vector<Fields>{{"\xFF", std::string("x\0y", 3)}}));
+}
+
+TEST(TokenizerTest, MatchesCSVParserOnRandomText) {
+    std::mt19937 gen(2718);
+    const std::string alphabet =
+        std::string("ab1,,\"\"\n\r \t;") + '\0' + "\xFF";
+    std::uniform_int_distribution<std::size_t> len(0, 120);
+    std::uniform_int_distribution<std::size_t> pick(0, alphabet.size() - 1);
+    for (int i = 0; i < 2000; ++i) {
+        std::string text;
+        const auto n = len(gen);
+        for (std::size_t k = 0; k < n; ++k) text += alphabet[pick(gen)];
+        EXPECT_EQ(tokenize_all(text), parse_all(text)) << "iteration " << i;
+    }
 }
